@@ -413,7 +413,7 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
   size_t storedDataSize = encrypt ? ((dataSize + 15) & ~(size_t)15) : dataSize;
   if (encrypt && storedDataSize == 0) storedDataSize = 16;
 
-  const unsigned char *storeData = encrypt && packed ? packed : data;
+  const unsigned char *storeData = (encrypt && packed) ? packed : data;
 
   Buf body; buf_init(&body);
   unsigned fileFlags = 0;
@@ -431,7 +431,7 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
   }
   if (fileFlags & FHFL_CRC32) put32b(&body, crc);
 
-  unsigned compInfo = 0;   /* method 0 (store), dict bit0=0 (128KB) */
+  unsigned compInfo = 0;   /* method 0 (store), version 0, dict 128KB */
   rs_putv(&body, compInfo);
   rs_putv(&body, HOST5_WINDOWS);
   rs_putv(&body, strlen(nameUtf8));
@@ -489,6 +489,63 @@ RARAPI int RARCALL rarsdk_CreateAddDir(RARSDK_WRITER *w, const wchar_t *dirName)
   return add_entry(w, &ap, NULL, 0);
 }
 
+/* Rewrite the plaintext MAIN header in place (and in the file), clearing bits
+   in its arcflags field. The header already has a fixed size, so only a flag
+   whose vint keeps the same length may be cleared - MHFL_PROTECT (0x08 -> 0)
+   qualifies. Used when an RR was requested but cannot be encoded: leaving the
+   flag set makes Rar.exe report "recovery record is damaged" for a perfectly
+   good archive. */
+static size_t rd_vint(const unsigned char *b, size_t n, size_t i,
+                      unsigned long long *v)
+{
+  unsigned long long r = 0; unsigned sh = 0;
+  while (i < n) {
+    unsigned c = b[i++];
+    r |= (unsigned long long)(c & 0x7f) << sh;
+    if (!(c & 0x80)) { *v = r; return i; }
+    sh += 7;
+    if (sh > 63) break;
+  }
+  return 0;
+}
+
+static void main_clear_arcflags(RARSDK_WRITER *w, unsigned bits)
+{
+  unsigned char *reg = w->mainHdr.data;
+  size_t region = w->mainHdrPlain;
+  if (!reg || region < 8) return;
+  size_t i = 4;                       /* skip header CRC */
+  unsigned long long size, type, flags, extra = 0, data = 0;
+  if (!(i = rd_vint(reg, region, i, &size))) return;
+  size_t body = i;
+  if (body + (size_t)size > region) return;
+  if (!(i = rd_vint(reg, region, i, &type)) || type != HEAD_MAIN) return;
+  if (!(i = rd_vint(reg, region, i, &flags))) return;
+  if ((flags & HFL_EXTRA) && !(i = rd_vint(reg, region, i, &extra))) return;
+  if ((flags & HFL_DATA)  && !(i = rd_vint(reg, region, i, &data)))  return;
+  if (i >= body + (size_t)size) return;
+  reg[i] &= (unsigned char)~bits;
+
+  unsigned newCrc = rarsdk_CRC32(0xffffffff, reg + 4, (size_t)(body - 4 + size))
+                    ^ 0xffffffff;
+  reg[0] = (unsigned char)newCrc; reg[1] = (unsigned char)(newCrc >> 8);
+  reg[2] = (unsigned char)(newCrc >> 16); reg[3] = (unsigned char)(newCrc >> 24);
+
+  size_t writeLen = region;
+  if (w->headerEncrypted && w->mainHdr.size >= region) {
+    writeLen = (region + 15) & ~(size_t)15;
+    RARSDK_AES aes;
+    rs_aes_init(&aes, 0 /*encrypt*/, w->hdrKey, 256, w->mainHdrIV);
+    rs_aes_cbc(&aes, w->mainHdr.data, writeLen);
+    memset(&aes, 0, sizeof aes);
+  }
+  fflush(w->f);
+  _fseeki64(w->f, (long long)w->mainHdrOff, SEEK_SET);
+  fwrite(w->mainHdr.data, 1, writeLen, w->f);
+  fflush(w->f);
+  _fseeki64(w->f, 0, SEEK_END);
+}
+
 /* ---------------- close: RR + ENDARC ---------------- */
 
 RARAPI int RARCALL rarsdk_CreateClose(RARSDK_WRITER *w)
@@ -499,8 +556,18 @@ RARAPI int RARCALL rarsdk_CreateClose(RARSDK_WRITER *w)
   if (w->rrPercent) {
     /* covered = everything written so far (from offset 0 incl. signature) */
     unsigned long long rrStart = (unsigned long long)_ftelli64(w->f);
-    if (rrStart >= 4294967295ULL) {
-      /* too large for single-record ND=1 clone; skip RR gracefully */
+    /* Rar.exe reads the RR subdata through a 1 MiB buffer (verified: a record
+       whose subdata is 0x100000 bytes round-trips, 0x100001 is reported as
+       "recovery record is damaged"). The N=1/M=1 clone needs one parity byte
+       per covered byte, so coverage above 0x100000-80 cannot be encoded this
+       way. Refuse loudly instead of writing a record that makes the whole
+       archive fail `rar t`. Proper ND/NR sharding is still TODO; see
+       AGENTS.md. */
+    if (rrStart + 80 > 0x100000ULL) {
+      ret = RARSDK_E_UNSUPPORTED;
+      /* Without a record the MAIN header must not advertise one, or `rar t`
+         fails the whole archive with "recovery record is damaged". */
+      main_clear_arcflags(w, MHFL_PROTECT);
     } else {
       long X = (long)rrStart;
       /* The parity block must be exactly as long as the data block it shadows.

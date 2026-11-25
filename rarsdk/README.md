@@ -33,7 +33,12 @@ Part 2. RAR5 creation (clean-room writer, store method) with full
           repair of a damaged header-encrypted archive
         * Reed-Solomon recovery records (GF(2^16), ND=1 clone layout)
           with MAIN locator patching - verified by 'rar t', 'rar rv'
-          and successful 'rar r' repair of deliberately damaged archives
+          and successful 'rar r' repair of deliberately damaged archives.
+          The clone stores one parity byte per protected byte, and WinRAR
+          reads the RR subdata through a 1 MiB buffer, so coverage is
+          limited to 0x100000-80 bytes. Above that CreateClose returns
+          RARSDK_E_UNSUPPORTED after clearing the MAIN "protected" flag
+          (the archive itself stays valid); full ND/NR sharding is TODO.
 
 Part 3. Low-level primitives exposed for advanced users:
         * RAR5 vint encoding/decoding
@@ -70,9 +75,14 @@ directly to use the original `learnarc::` C++ namespace API.
 
 Not yet achieved, but definitely going to achieve it next
 ----------------------------------
-  * RAR LZ/Huffman/PPMd compression (proprietary). Part 2 supports
-    only the "store" method; Part 4's rarsdk_LaLzh* / LaPpm* are
-    independent teaching implementations NOT compatible with RAR.
+  * RAR LZ/Huffman/PPMd compression (proprietary). Part 2 on the
+    publishable `main` branch supports only the "store" method; Part 4's
+    rarsdk_LaLzh* / LaPpm* are independent teaching implementations NOT
+    compatible with RAR.
+    The `research` branch adds a RAR5 LZ77+Huffman packer behind the
+    `RARSDK_RAR5_PACK` compile-time hook (implementation in `_rev/pack5/`,
+    never committed to `main`). Without that define the writer is
+    store-only and archives are byte-identical to previous releases.
 
 Layout
 ------

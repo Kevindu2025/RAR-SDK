@@ -157,6 +157,27 @@ Individual programs in `rarsdk\bin\`:
   length was odd — which is the normal case with file encryption, because the
   packed size is AES-padded to 16 bytes. `rar r` then said "cannot recover
   data" and fell back to rebuilding. Keep `Xpad == X`.
+- **The RR clone is limited to 1 MiB of covered data.** WinRAR reads the RR
+  subdata through a 1 MiB buffer: a record of exactly `0x100000` bytes is
+  accepted, `0x100001` makes `rar t` report "recovery record is damaged" for
+  the whole archive. Since subdata = 80 + X, `rarsdk_CreateClose` refuses
+  (`RARSDK_E_UNSUPPORTED`) when `X + 80 > 0x100000` and **clears
+  `MHFL_PROTECT` in the already-written MAIN header** — without that the
+  archive stays valid but still fails `rar t`. `main_clear_arcflags()` rewrites
+  the plaintext or AES-CBC header in place and recomputes its CRC. Full
+  WinRAR-compatible ND/NR sharding (WinRAR uses ND=200/NR=10 with GF(2^16)
+  parity shards) is still TODO.
+- **RAR5 compression is behind a build-time hook, research only.**
+  `rs_create.cpp` compresses only under `#ifdef RARSDK_RAR5_PACK`; the
+  implementation lives in `_rev/pack5/rar5pack.cpp`, which exists only on
+  `research`. Both build scripts define the macro and link the file **only if
+  it exists**, so `main` stays store-only and compiles unchanged. Keep the
+  hook in `main`? No: `main` must contain no proprietary compressor. In the
+  hook, `compInfo = (method & 7) << 7`, `storedDataSize` is the packed length
+  AES-aligned to 16, FILE CRC32 stays the *original* data, and any
+  `method > RARSDK_MBEST` (including PPMd 5) returns
+  `RARSDK_E_UNSUPPORTED`. Verified end-to-end against `Rar.exe t/x` and
+  `rar r` by `_rev/pack5/test_sdk_pack.py`.
 
 - `rarsdk_CreateAddData(w, name, NULL, 0)` stores an **empty file**; it must not
   fall through to the "read from disk" branch, which used to call
