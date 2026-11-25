@@ -67,6 +67,9 @@ for %%T in (%TARGETS%) do (
   )
 )
 if %HAVE_RAR% EQU 0 (
+  rem do not leave a stale interop binary behind that a later run could
+  rem mistake for a fresh result
+  if exist %OUT%\test_hp.exe del /q %OUT%\test_hp.exe
   echo   skipped test_hp.exe ^(Rar.exe not found - research branch only^)
 )
 if %FAILED% GTR 0 (
