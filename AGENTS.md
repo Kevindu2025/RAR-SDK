@@ -56,44 +56,41 @@ affected.
 ```
 rarsdk\build_rarsdk.bat          # debug-ish build -> rarsdk\bin\rarsdk.dll (+ .lib .exp .pdb)
 rarsdk\build_rarsdk_release.bat  # release: /GL /LTCG /arch:AVX2 /O2, wipes obj_release first
+rarsdk\build_tests.bat           # build + run the test suite (test_all, test_larc)
+rarsdk\build_tests.bat /buildonly
 learnarc\build_learnarc.bat      # -> learnarc\learnarc.exe
 ```
 
 Gotchas:
-- Both scripts hardcode `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat`. If VS is elsewhere, edit the `VC=` line. VS **18** BuildTools specifically.
+- Both rarsdk scripts hardcode `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat`. If VS is elsewhere, edit the `VC=` line. VS **18** BuildTools specifically.
 - `build_rarsdk.bat` **caches objects**: it skips `cl` when `obj\X.obj` already exists. Delete `rarsdk\obj\` to force a full rebuild. The release script always recompiles everything.
-- Both scripts `exit /b 0` even on link failure — **check that `bin\rarsdk.dll` exists / the "OK"/"=== RELEASE OK ===" line printed**, don't trust the exit code.
+- Both rarsdk scripts `exit /b 0` even on link failure — **check that `bin\rarsdk.dll` exists / the "OK"/"=== RELEASE OK ===" line printed**, don't trust the exit code.
 - Required defines: `/DRARSDK_BUILD /DRARDLL /DUNRAR /DSILENT /D_FILE_OFFSET_BITS=64 /DNOMINMAX`. `RARSDK_BUILD` flips `__declspec(dllexport)` ↔ `dllimport` in `rarsdk.h` — consumers must NOT define it.
 - `rarsdk.def` is the export list. **Adding a public API function requires adding it to `rarsdk.def`** or it won't be exported.
 - Build order in the script is UnRAR objects → `rs_*` writer objects → `la_*` wrappers → link. `la_*` need `/I rarsdk\include`.
+- `/openmp` is intentionally **not** enabled anywhere. See the KDF section above before adding it.
 
 ## Tests
 
 ```
-rarsdk\test_all.c         # 55 public API functions, per-assertion PASS/FAIL
-rarsdk\test_sdk.c         # RAR5 end-to-end (older, path-hardcoded)
-rarsdk\test_larc.c        # LArc / primitives end-to-end
-rarsdk\bench.c            # throughput of CRC32 / Blake2sp / AES / SHA-256
-learnarc\test\test_learnarc.ps1   # full learnarc matrix
+rarsdk\build_tests.bat   # builds and runs test_all.exe + test_larc.exe
 ```
 
-- There is **no test runner script**. None of these are compiled by the build
-  scripts — compile them by hand against `bin\rarsdk.lib`:
-  ```powershell
-  cl /nologo /O2 /W3 /utf-8 /I. test_all.c /Febin\test_all.exe bin\rarsdk.lib advapi32.lib user32.lib shell32.lib ole32.lib
-  ```
-- `test_all.c` is the **most complete** suite (88 assertions). It has one
-  known-wrong assertion: `rarsdk_Blake2spFile(L"rarsdk.h")` uses a relative
-  path, so it fails unless the exe runs from `rarsdk\`. Fix it to use an
-  absolute path derived from the exe location.
-- `test_sdk.c` **hardcodes** output paths under
-  `C:\Users\Kevin\AppData\Local\Temp\opencode\rar_rev\rrtest\` and invokes
-  `D:\tmp\RAR\Rar.exe` by absolute path. It expects the test dir to exist and
-  expects `Rar.exe` present at that path.
-- `test_sdk.c` also asserts on files in the **repo root**:
-  `D:\tmp\RAR\fixed.sdkrrc.rar`. The `rar r` repair step writes there.
-- `test_learnarc.ps1` hardcodes `D:\tmp\RAR\learnarc\...` paths and expects
-  `learnarc.exe` to already be built.
+Individual programs in `rarsdk\bin\`:
+
+| Program | Covers |
+|---|---|
+| `test_all.exe` | every public API function, per-assertion PASS/FAIL (94 assertions) |
+| `test_larc.exe` | LArc container + crypto/compression primitives |
+| `test_sdk.exe` | RAR5 end-to-end (legacy; hardcodes paths under `%LOCALAPPDATA%\Temp\opencode\rar_rev\rrtest\`) |
+| `hashfile.exe` | BLAKE2sp + CRC32 of a file |
+| `bench.exe` | throughput of CRC32 / Blake2sp / AES / SHA-256 |
+
+- The suite resolves paths relative to the **exe's own location**, so it runs
+  correctly from any working directory. Don't reintroduce relative paths.
+- `build_tests.bat` deletes each target exe **before** compiling, so a failed
+  compile can never leave a stale binary behind to be run and reported as a
+  pass. Keep that ordering.
 - **Interop rule**: anything the SDK writes must be verified with the official
   `Rar.exe t` / `Rar.exe r`. That binary lives only on the `research` branch —
   check it out, or fetch it via `fetch_winrar.bat`. Wrong password ⇒ rc `-5`
@@ -102,10 +99,11 @@ learnarc\test\test_learnarc.ps1   # full learnarc matrix
 - Return codes are negative on failure — see the `RARSDK_E_*` block in
   `rarsdk.h` (`-1` param, `-2` IO, `-4` format, `-5` password, `-10`
   unsupported).
-- **Adding a KDF regression vector**: use `rarsdk/tools/rar5_kdf.py` as the
-  reference implementation (it reproduces UnRAR 7.23 exactly) and
-  `rarsdk/tools/kdf_verify.c` to compare the SDK against a known
-  salt/pswcheck pair taken from an archive produced by official `Rar.exe`.
+- **KDF regression vectors**: `rarsdk/tools/rar5_kdf.py` is the reference
+  implementation (reproduces UnRAR 7.23 exactly); `tools/gen_kdf_vectors.py`
+  emits C initializers from it; `tools/check_vectors.py` validates that a
+  `test_all.c` initializer has the right byte count and values.
+  `tools/parse_rar5.py` dumps a RAR5 archive's structure.
 
 ## Non-obvious constraints
 
@@ -117,9 +115,10 @@ learnarc\test\test_learnarc.ps1   # full learnarc matrix
 - `la_aes.cpp` is an **intentionally empty** forwarding stub; the real
   implementation lives in `la_aes_opt.cpp` (AES-NI). Do not add bodies to
   `la_aes.cpp` — you would get duplicate symbols.
-- **Known gap**: `la_aes_opt.cpp` defines a public `rarsdk_HasAesNi()` that is
-  listed in **neither** `rarsdk.def` nor `rarsdk.h`, so it is invisible to
-  callers. Export it or drop it.
+- `rarsdk_HasAesNi()` reports whether the AES-NI path is active (1) or the
+  software fallback is in use (0). Output is identical either way; only
+  throughput differs. Measured on this machine: ~5.2 GB/s with AES-NI vs
+  ~375 MB/s for SHA-256, so AES is not the bottleneck.
 - **Known gap**: nothing verifies that `rarsdk.def` and the declarations in
   `rarsdk.h` agree. A function can be declared and simply not exported.
 

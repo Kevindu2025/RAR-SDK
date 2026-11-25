@@ -80,6 +80,49 @@ static void write_file_w(const wchar_t *path, const void *data, size_t n)
     fclose(f);
 }
 
+/* ----------------------------------------------------------------- */
+/*  Path resolution: derive the SDK root from the exe's own location  */
+/*  so the suite runs correctly from any working directory.            */
+/* ----------------------------------------------------------------- */
+
+/* Directory containing the running executable (no trailing separator). */
+static void exe_dir(wchar_t *out, size_t cap)
+{
+    DWORD n = GetModuleFileNameW(NULL, out, (DWORD)cap);
+    if (n == 0 || n >= cap) { out[0] = 0; return; }
+    wchar_t *slash = wcsrchr(out, L'\\');
+    if (slash) *slash = 0;
+    else out[0] = 0;
+}
+
+/* The SDK root: <exe dir>/.. when the exe sits in rarsdk\bin\, otherwise
+   the exe dir itself (already the root). */
+static void sdk_root(wchar_t *out, size_t cap)
+{
+    wchar_t dir[MAX_PATH];
+    exe_dir(dir, MAX_PATH);
+    if (!dir[0]) { out[0] = 0; return; }
+    wchar_t *slash = wcsrchr(dir, L'\\');
+    if (slash) {
+        *slash = 0;
+        wchar_t *leaf = wcsrchr(dir, L'\\');
+        if (leaf && _wcsicmp(leaf + 1, L"bin") == 0) {
+            *leaf = 0;
+        }
+    }
+    wcsncpy(out, dir, cap - 1);
+    out[cap - 1] = 0;
+}
+
+/* Build "<sdk root>\<relative>" into out. */
+static void sdk_path(wchar_t *out, size_t cap, const wchar_t *rel)
+{
+    wchar_t root[MAX_PATH];
+    sdk_root(root, MAX_PATH);
+    _snwprintf(out, cap, L"%s\\%s", root, rel);
+    out[cap - 1] = 0;
+}
+
 /* ================================================================== */
 /*  Part 3: RAR5 primitives                                              */
 /* ================================================================== */
@@ -120,17 +163,97 @@ static void test_part3_rar5_primitives(void)
     rarsdk_Blake2sp("abc", 3, dg);
     EXPECT(memcmp(dg, dg_abc, 32) == 0);
 
-    /* Blake2spFile */
+    /* Blake2spFile - resolve rarsdk.h relative to the SDK root, not the CWD */
     unsigned char fdg[32]; unsigned int fcrc = 0;
-    int rc = rarsdk_Blake2spFile(L"rarsdk.h", fdg, &fcrc);
+    wchar_t hdrPath[MAX_PATH];
+    sdk_path(hdrPath, MAX_PATH, L"rarsdk.h");
+    int rc = rarsdk_Blake2spFile(hdrPath, fdg, &fcrc);
     EXPECT(rc == 0);
+    if (rc == 0) {
+        /* the digest must equal the one-shot BLAKE2sp of the same file */
+        unsigned char *hdr = NULL; size_t hdrsz = 0;
+        if (read_file_w(hdrPath, &hdr, &hdrsz) == 0) {
+            unsigned char one[32];
+            rarsdk_Blake2sp(hdr, hdrsz, one);
+            EXPECT(memcmp(one, fdg, 32) == 0);
+            free(hdr);
+        } else {
+            EXPECT(0);   /* file unreadable */
+        }
+    }
 
-    /* --- Rar5KDF --- */
-    unsigned char key[32], hashKey[32], pswCheck[8];
-    unsigned char salt[16] = { 0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,
-                               0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10 };
-    rc = rarsdk_Rar5KDF("password", salt, 15, key, hashKey, pswCheck);
-    EXPECT(rc == 0);
+    /* --- Rar5KDF ---
+     * Fixed vectors taken from archives produced by the official WinRAR
+     * 7.23 'rar a -p<pwd>'. The salt/pswcheck pairs below are read straight
+     * out of those archives' FHEXTRA_CRYPT records.
+     *
+     * This is a regression guard for a bug where the three RAR5 PBKDF2
+     * checkpoints (Key / HashKey / PswCheck) were computed in parallel over
+     * shared state. That produced wrong keys for lg2 >= 12 - WinRAR's own
+     * default is 15 - so the SDK could not decrypt its own archives and
+     * official 'rar t -p<pwd>' reported "wrong password". The three segments
+     * are one serial chain and must stay that way.
+     */
+    {
+        struct kdf_vector {
+            const char *pwd;
+            unsigned char salt[16];
+            unsigned char key[32];
+            unsigned char hashKey[32];
+            unsigned char pswCheck[8];
+        };
+        static const struct kdf_vector V[] = {
+            { "secret123",
+              { 0xcf,0xe3,0x77,0x3f,0xc7,0x67,0x4e,0x97,
+                0x9c,0xcf,0x5c,0x84,0xfc,0x40,0x9b,0x0c },
+              { 0xcd,0xfa,0x2d,0xf6,0xc7,0xd9,0xce,0x7f,
+                0x44,0x5f,0x96,0x76,0x1e,0x1d,0x97,0x53,
+                0xf1,0xe0,0x97,0x31,0x2e,0xa8,0xc7,0x70,
+                0xcf,0x71,0xae,0xc4,0xd8,0x0a,0x26,0x49 },
+              { 0xc5,0xb7,0xcb,0x2f,0x84,0x46,0x33,0x6c,
+                0x44,0x6e,0xe5,0x53,0xad,0x7c,0x41,0x8c,
+                0xc3,0x15,0x91,0x7b,0x1e,0x97,0x97,0x56,
+                0x41,0x6d,0x94,0x7f,0xa1,0xf6,0x48,0x43 },
+              { 0x86,0xf1,0xc8,0xc1,0xe0,0x4d,0x1b,0x5f } },
+            { "AnotherPw456",
+              { 0xac,0x6d,0x44,0x7c,0xd3,0x28,0xba,0x52,
+                0xeb,0x15,0x5f,0xba,0xff,0xc5,0xc4,0x1c },
+              { 0x59,0x26,0x60,0x7e,0x0b,0xf0,0x7a,0x8e,
+                0x95,0xf0,0x68,0x09,0x9b,0x1d,0x33,0x7b,
+                0x33,0x1d,0x1e,0x9c,0x37,0x73,0xde,0x4f,
+                0x2f,0x4a,0x16,0xb4,0xbb,0x0b,0xdd,0x99 },
+              { 0x3c,0x79,0x7d,0x4c,0xc5,0x8e,0x40,0xdf,
+                0x5c,0x2f,0xeb,0x26,0x88,0xa4,0x6b,0x3a,
+                0xbb,0x01,0x28,0x73,0x91,0x8f,0xf4,0xf8,
+                0xf7,0x64,0x65,0x2e,0x37,0x60,0xfe,0x6e },
+              { 0x52,0xcc,0x53,0x00,0x96,0x5d,0xf6,0xe6 } }
+        };
+        const unsigned n = (unsigned)(sizeof(V) / sizeof(V[0]));
+        for (unsigned i = 0; i < n; i++) {
+            unsigned char k[32], h[32], p[8];
+            int r = rarsdk_Rar5KDF(V[i].pwd, V[i].salt, 15, k, h, p);
+            if (r != 0) { FAILX("KDF", "vector %u returned %d", i, r); continue; }
+            if (memcmp(k, V[i].key, 32) != 0) {
+                FAILX("KDF", "vector %u key mismatch", i);
+                fprintf(stdout, "        got key   = ");
+                for (int j = 0; j < 32; j++) fprintf(stdout, "%02x", k[j]);
+                fprintf(stdout, "\n        want key  = ");
+                for (int j = 0; j < 32; j++) fprintf(stdout, "%02x", V[i].key[j]);
+                fprintf(stdout, "\n");
+            } else OK(1);
+            if (memcmp(h, V[i].hashKey, 32) != 0) {
+                FAILX("KDF", "vector %u hashKey mismatch", i);
+            } else OK(1);
+            if (memcmp(p, V[i].pswCheck, 8) != 0) {
+                FAILX("KDF", "vector %u pswCheck mismatch", i);
+                fprintf(stdout, "        got pswcheck = ");
+                for (int j = 0; j < 8; j++) fprintf(stdout, "%02x", p[j]);
+                fprintf(stdout, "\n        want pswcheck= ");
+                for (int j = 0; j < 8; j++) fprintf(stdout, "%02x", V[i].pswCheck[j]);
+                fprintf(stdout, "\n");
+            } else OK(1);
+        }
+    }
 
     /* --- Rar3KDF --- */
     unsigned char r3key[16], r3iv[16];

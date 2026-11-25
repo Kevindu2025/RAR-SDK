@@ -44,6 +44,7 @@ EXPORTS
   rarsdk_LaHmacSha256
   rarsdk_LaPbkdf2HmacSha256
   ; AES block + CBC (from learnarc)
+  rarsdk_HasAesNi
   rarsdk_LaAesInit
   rarsdk_LaAesEncryptBlock
   rarsdk_LaAesDecryptBlock

@@ -268,8 +268,14 @@ RARAPI int    RARCALL rarsdk_LaPbkdf2HmacSha256(const char *password,
 /* --- AES-128/192/256 block + CBC (teaching implementation, FIPS-197) ---
  * Separate from the RAR5-specific rarsdk_AESInit/Process above. Use this
  * if you want plain block-level access or generic CBC chaining with
- * application-managed padding. */
+ * application-managed padding.
+ *
+ * On x86-64 this uses the AES-NI instructions when the CPU supports them
+ * and falls back to the software implementation otherwise. The results are
+ * identical either way; only throughput differs. Use
+ * rarsdk_HasAesNi() to query which path is active. */
 typedef void * rarsdk_la_aes;        /* opaque AesKey* */
+RARAPI int    RARCALL rarsdk_HasAesNi(void);   /* 1 = AES-NI in use, 0 = software */
 RARAPI rarsdk_la_aes RARCALL rarsdk_LaAesInit(const void *key, unsigned int keyBits);
 RARAPI void   RARCALL rarsdk_LaAesEncryptBlock(rarsdk_la_aes ctx,
                                                 const void *in16, void *out16);

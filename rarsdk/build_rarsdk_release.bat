@@ -26,8 +26,14 @@ call "%VC%" x64 >nul 2>&1
 if errorlevel 1 (echo FAILED: VS env & exit /b 1)
 
 rem ---- 3. flags ----
+rem NOTE: /openmp is deliberately NOT enabled. A previous revision used it to
+rem parallelise the three RAR5 PBKDF2 checkpoints in rs_writer.cpp, but those
+rem are one serial chain over shared state (UnRAR 7.23 crypt5.cpp), so the
+rem parallel version silently produced wrong keys for lg2 >= 12. Nothing in
+rem this SDK uses OpenMP today - do not add it back without reading
+rem rs_writer.cpp's pbkdf2_rar5() first.
 set DEFS=/DRARSDK_BUILD /DRARDLL /DUNRAR /DSILENT /D_FILE_OFFSET_BITS=64 /D_LARGEFILE_SOURCE /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DNDEBUG
-set OPTS=/nologo /O2 /Ob2 /Oi /Ot /GL /Gy /GF /arch:AVX2 /std:c++17 /utf-8 /W3 /EHsc /openmp /c %DEFS%
+set OPTS=/nologo /O2 /Ob2 /Oi /Ot /GL /Gy /GF /arch:AVX2 /std:c++17 /utf-8 /W3 /EHsc /c %DEFS%
 set LA_INC=/I%SDK%\include
 set FAILED=0
 

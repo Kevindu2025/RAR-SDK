@@ -105,8 +105,25 @@ Build
 
   The script caches objects in obj\; delete obj\ to force full rebuild.
 
-  build_rarsdk_release.bat additionally enables /openmp, /GL, /LTCG and
-  /arch:AVX2, and always recompiles from scratch into obj_release\.
+  build_rarsdk_release.bat additionally enables /GL, /LTCG and /arch:AVX2,
+  and always recompiles from scratch into obj_release\. It deliberately does
+  NOT enable /openmp - see the note on the RAR5 KDF below.
+
+Tests
+-----
+  build_tests.bat          build and run test_all.exe + test_larc.exe
+  build_tests.bat /buildonly    build without running
+
+  Individual programs, built into bin\:
+    test_all.exe    every public API function, per-assertion PASS/FAIL
+    test_larc.exe   LArc container + primitives end-to-end
+    test_sdk.exe    RAR5 end-to-end (legacy; hardcodes paths under
+                    %LOCALAPPDATA%\Temp\opencode\rar_rev\rrtest\)
+    hashfile.exe    BLAKE2sp + CRC32 of a file
+    bench.exe       throughput of CRC32 / Blake2sp / AES / SHA-256
+
+  The suite resolves paths relative to the exe's own location, so it can be
+  run from any working directory.
 
 Note on the RAR5 KDF
 --------------------
@@ -120,8 +137,13 @@ Note on the RAR5 KDF
   rs_writer.cpp parallelised them with OpenMP over shared state, which
   silently produced wrong keys for lg2 >= 12 (WinRAR's default is lg2=15) and
   made the SDK unable to decrypt its own archives. The loop is now strictly
-  serial; rarsdk/tools/rar5_kdf.py is an independent reference implementation
-  of the same algorithm and is used to cross-check it.
+  serial and the build no longer enables /openmp.
+
+  rarsdk/tools/rar5_kdf.py is an independent reference implementation of the
+  same algorithm; rarsdk/tools/gen_kdf_vectors.py turns it into C test
+  vectors, and test_all.c carries fixed vectors taken from archives produced
+  by the official WinRAR 7.23. That regression test is what catches this
+  class of bug.
 
 Interop test matrix (WinRAR 7.23 x64, verified 2026-09-08)
 ----------------------------------------------------------
