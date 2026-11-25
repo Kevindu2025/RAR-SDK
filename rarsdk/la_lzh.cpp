@@ -17,7 +17,7 @@
 
 extern "C" {
 
-int RARCALL rarsdk_LaLzhEncode(const void *data, size_t n,
+RARAPI int RARCALL rarsdk_LaLzhEncode(const void *data, size_t n,
                                 unsigned int windowSize, unsigned int maxChain,
                                 void *out, size_t outCap)
 {
@@ -35,7 +35,7 @@ int RARCALL rarsdk_LaLzhEncode(const void *data, size_t n,
     return (int)dst.size();
 }
 
-int RARCALL rarsdk_LaLzhDecode(const void *in, size_t inSize, size_t originalLen,
+RARAPI int RARCALL rarsdk_LaLzhDecode(const void *in, size_t inSize, size_t originalLen,
                                 void *out, size_t outCap)
 {
     if (!in && inSize) return RARSDK_E_PARAM;

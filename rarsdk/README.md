@@ -22,7 +22,11 @@ Part 2. RAR5 creation (clean-room writer, store method) with full
         * AES-256 file encryption (PSWCHECK|HASHMAC, HMAC-SHA256
           transformed CRC32, 16-byte block padding) - verified by
           'rar t -p<password>' from WinRAR 7.23
-        * optional header encryption (-hp style)
+        * header encryption (-hp style): HEAD_CRYPT (flags=0, InitV stored
+          as raw bytes after the header, no data area), then every following
+          header is  IV[16] + AES-256-CBC(ALIGN(header,16))  with its own
+          IV - verified by 'rar t -p<password>' and by a real 'rar r'
+          repair of a damaged header-encrypted archive
         * Reed-Solomon recovery records (GF(2^16), ND=1 clone layout)
           with MAIN locator patching - verified by 'rar t', 'rar rv'
           and successful 'rar r' repair of deliberately damaged archives
@@ -92,10 +96,21 @@ Layout
 
   rarsdk.def              DLL exports (Parts 1-5)
   build_rarsdk.bat        MSVC build script (VS BuildTools, x64)
+  build_tests.bat         build + run the test suite
+  test_all.c              every public API function, per-assertion PASS/FAIL
   test_sdk.c              end-to-end test for RAR5 paths
   test_larc.c             end-to-end test for LArc / primitives paths
+  test_hp.c               RAR5 header encryption vs official Rar.exe
   hashfile.c              small CLI: BLAKE2sp+CRC32 of a file
+  bench.c                 throughput of CRC32 / Blake2sp / AES / SHA-256
   unrar/                  official UnRAR 7.23 sources (extraction engine)
+
+  tools/check_exports.py  verify rarsdk.h <-> rarsdk.def <-> the DLL export table
+  tools/inspect_hp.py     decrypt and dump a RAR5 header chain (-hp archives)
+  tools/rar5_kdf.py       reference RAR5 KDF (mirrors UnRAR crypt5.cpp)
+  tools/gen_kdf_vectors.py  emit C initialisers from the reference KDF
+  tools/check_vectors.py  validate the vectors embedded in test_all.c
+  tools/parse_rar5.py     dump the block structure of a RAR5 archive
 
 Build
 -----
@@ -111,19 +126,36 @@ Build
 
 Tests
 -----
-  build_tests.bat          build and run test_all.exe + test_larc.exe
+  build_tests.bat          build and run the suite
   build_tests.bat /buildonly    build without running
+
+  The script deletes each target exe before compiling, so a failed compile can
+  never leave a stale binary behind to run and be reported as a pass.
 
   Individual programs, built into bin\:
     test_all.exe    every public API function, per-assertion PASS/FAIL
     test_larc.exe   LArc container + primitives end-to-end
     test_sdk.exe    RAR5 end-to-end (legacy; hardcodes paths under
                     %LOCALAPPDATA%\Temp\opencode\rar_rev\rrtest\)
+    test_hp.exe     RAR5 header encryption vs official Rar.exe (interop only)
     hashfile.exe    BLAKE2sp + CRC32 of a file
     bench.exe       throughput of CRC32 / Blake2sp / AES / SHA-256
 
+  test_hp.exe needs the proprietary Rar.exe and is therefore only built when it
+  is present (..\Rar.exe or %RAREXE%); otherwise the script reports it as
+  skipped. The rest of the suite runs on any checkout.
+
   The suite resolves paths relative to the exe's own location, so it can be
   run from any working directory.
+
+  build_tests.bat also runs tools/check_exports.py, which cross-checks the
+  public declarations in rarsdk.h against rarsdk.def and the DLL's real export
+  table. This exists because rarsdk_LArcWriterFree was once listed in the .def
+  but not actually exported: its definition in la_larc.cpp was missing the
+  RARAPI (__declspec(dllexport)) attribute, so the linker bound the name to
+  rarsdk_LArcReaderClose. Both functions were just 'delete ptr' at the time,
+  which is why every test still passed. Any function added to the header must
+  also be exported - the check now fails the build when the three lists differ.
 
 Note on the RAR5 KDF
 --------------------
@@ -145,13 +177,21 @@ Note on the RAR5 KDF
   by the official WinRAR 7.23. That regression test is what catches this
   class of bug.
 
-Interop test matrix (WinRAR 7.23 x64, verified 2026-09-08)
-----------------------------------------------------------
+Interop test matrix (WinRAR 7.23 x64, verified 2026-09-08, -hp rows 2026-11-25)
+-------------------------------------------------------------------------------
   RAR5 plain store archive       rar t          all files OK
   RAR5 encrypted files archive   rar t -p***    data + PswCheck + MAC-CRC OK
   RAR5 RR archive                rar t / rv    recovery record 100% OK / clean
   RAR5 damaged RR archive        rar r          file recovered from RR
+  RAR5 -hp archive               rar t -p***    all files OK
+  RAR5 -hp archive               rar t          rejected (no password)
+  RAR5 -hp + RR archive          rar t -p***    all files OK
+  RAR5 -hp + RR, 1 byte flipped  rar r -p***    file recovered, rar t clean
   SDK self test/extract          -              OK; wrong password => -5
+
+  Header-encrypted archives cannot be walked by rarsdk_RecoverArchive(): it
+  parses block headers by hand, and those are encrypted. It returns
+  RARSDK_E_UNSUPPORTED (-10) in that case instead of claiming corruption.
 
   The official Rar.exe used as the oracle lives on the repository's
   'research' branch (it is a proprietary redistribution). See

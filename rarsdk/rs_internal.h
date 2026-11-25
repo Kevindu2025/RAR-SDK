@@ -144,7 +144,15 @@ struct RARSDK_WRITER {
   unsigned char hdrSalt[16];
   unsigned char hdrInitV[16];
   unsigned char hdrPswCheck[8];
-  RARSDK_AES *hdrAES;
+  unsigned char hdrKey[32];       /* AES-256 key for all encrypted headers */
+
+  /* Plaintext copy of the MAIN header, kept so the RR locator offset can be
+     patched at close time. When headers are encrypted the patch has to
+     re-encrypt the block, so the plaintext and its IV must be retained. */
+  Buf mainHdr;                    /* CRC(4)+sizevint+body+extra (+pad) */
+  size_t mainHdrPlain;            /* unpadded length inside mainHdr */
+  unsigned char mainHdrIV[16];
+  unsigned long long mainHdrOff;  /* file offset of the IV (or of the header) */
 
   /* Recovery record accounting */
   unsigned long long rrOffset;    /* absolute offset of RR block */

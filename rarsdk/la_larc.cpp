@@ -107,7 +107,7 @@ struct rarsdk_larc_writer {
 
 extern "C" {
 
-rarsdk_larc_writer * RARCALL rarsdk_LArcWriterCreate(void)
+RARAPI rarsdk_larc_writer * RARCALL rarsdk_LArcWriterCreate(void)
 {
     rarsdk_larc_writer *w = new rarsdk_larc_writer();
     learnarc::archive_init(w->buf);
@@ -129,7 +129,7 @@ static int add_opts_from_params(unsigned int method, unsigned int kdfLg2,
     return RARSDK_OK;
 }
 
-int RARCALL rarsdk_LArcWriterAddFile(rarsdk_larc_writer *w,
+RARAPI int RARCALL rarsdk_LArcWriterAddFile(rarsdk_larc_writer *w,
                                        const wchar_t *srcPath,
                                        const char *arcName,
                                        unsigned int method, unsigned int kdfLg2,
@@ -149,7 +149,7 @@ int RARCALL rarsdk_LArcWriterAddFile(rarsdk_larc_writer *w,
     return rc ? RARSDK_E_INTERNAL : RARSDK_OK;
 }
 
-int RARCALL rarsdk_LArcWriterAddData(rarsdk_larc_writer *w,
+RARAPI int RARCALL rarsdk_LArcWriterAddData(rarsdk_larc_writer *w,
                                        const char *arcName,
                                        const void *data, size_t size,
                                        unsigned int method, unsigned int kdfLg2,
@@ -168,7 +168,7 @@ int RARCALL rarsdk_LArcWriterAddData(rarsdk_larc_writer *w,
     return rc ? RARSDK_E_INTERNAL : RARSDK_OK;
 }
 
-int RARCALL rarsdk_LArcWriterAddDir(rarsdk_larc_writer *w, const char *dirName)
+RARAPI int RARCALL rarsdk_LArcWriterAddDir(rarsdk_larc_writer *w, const char *dirName)
 {
     if (!w || !dirName) return RARSDK_E_PARAM;
     learnarc::AddOptions opt;
@@ -183,14 +183,14 @@ int RARCALL rarsdk_LArcWriterAddDir(rarsdk_larc_writer *w, const char *dirName)
     return rc ? RARSDK_E_INTERNAL : RARSDK_OK;
 }
 
-int RARCALL rarsdk_LArcWriterSave(rarsdk_larc_writer *w, const wchar_t *path)
+RARAPI int RARCALL rarsdk_LArcWriterSave(rarsdk_larc_writer *w, const wchar_t *path)
 {
     if (!w || !path) return RARSDK_E_PARAM;
     learnarc::archive_finish(w->buf);
     return write_file_bytes(path, w->buf) ? RARSDK_OK : RARSDK_E_WRITE;
 }
 
-void RARCALL rarsdk_LArcWriterFree(rarsdk_larc_writer *w)
+RARAPI void RARCALL rarsdk_LArcWriterFree(rarsdk_larc_writer *w)
 {
     delete w;
 }
@@ -201,7 +201,7 @@ struct rarsdk_larc_reader {
     std::vector<uint8_t> buf;
 };
 
-rarsdk_larc_reader * RARCALL rarsdk_LArcReaderOpen(const wchar_t *path)
+RARAPI rarsdk_larc_reader * RARCALL rarsdk_LArcReaderOpen(const wchar_t *path)
 {
     if (!path) return NULL;
     rarsdk_larc_reader *r = new rarsdk_larc_reader();
@@ -209,12 +209,12 @@ rarsdk_larc_reader * RARCALL rarsdk_LArcReaderOpen(const wchar_t *path)
     return r;
 }
 
-void RARCALL rarsdk_LArcReaderClose(rarsdk_larc_reader *r)
+RARAPI void RARCALL rarsdk_LArcReaderClose(rarsdk_larc_reader *r)
 {
     delete r;
 }
 
-int RARCALL rarsdk_LArcReaderList(rarsdk_larc_reader *r,
+RARAPI int RARCALL rarsdk_LArcReaderList(rarsdk_larc_reader *r,
                                    rarsdk_LArcEntryCallback cb, void *user)
 {
     if (!r || !cb) return RARSDK_E_PARAM;
@@ -263,7 +263,7 @@ static int extract_one(const learnarc::EntryInfo &e, const uint8_t *comp, size_t
     return 0;
 }
 
-int RARCALL rarsdk_LArcReaderExtractAll(rarsdk_larc_reader *r,
+RARAPI int RARCALL rarsdk_LArcReaderExtractAll(rarsdk_larc_reader *r,
                                          const wchar_t *outDir,
                                          const char *password)
 {

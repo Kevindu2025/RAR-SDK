@@ -191,6 +191,13 @@ RARAPI int RARCALL rarsdk_RecoverArchive(const wchar_t *arcName)
     unsigned long long extra = 0, data = 0;
     if (flags & 1) { shift = 0; while (pos < fsz) { unsigned char c = b[pos++]; extra |= (unsigned long long)(c&0x7f)<<shift; shift+=7; if(!(c&0x80))break; } }
     if (flags & 2) { shift = 0; while (pos < fsz) { unsigned char c = b[pos++]; data |= (unsigned long long)(c&0x7f)<<shift; shift+=7; if(!(c&0x80))break; } }
+    if (t == 4) {
+      /* HEAD_CRYPT: the header chain is encrypted, so block sizes and types
+         are unreadable without the password. Report it as unsupported rather
+         than pretending the archive is corrupt. */
+      free(b);
+      return RARSDK_E_UNSUPPORTED;
+    }
     if (t == 3) {
       /* check name == 'RR' inside body */
       rrStart = bs; rrSub = hdrEnd; rrSubLen = (long long)data;

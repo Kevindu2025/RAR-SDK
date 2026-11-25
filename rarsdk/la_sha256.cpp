@@ -12,7 +12,7 @@
 
 extern "C" {
 
-void RARCALL rarsdk_LaHmacSha256(const void *key, size_t keyLen,
+RARAPI void RARCALL rarsdk_LaHmacSha256(const void *key, size_t keyLen,
                                   const void *data, size_t dataLen,
                                   unsigned char out[32])
 {
@@ -21,7 +21,7 @@ void RARCALL rarsdk_LaHmacSha256(const void *key, size_t keyLen,
                           data, dataLen, out);
 }
 
-int RARCALL rarsdk_LaPbkdf2HmacSha256(const char *password,
+RARAPI int RARCALL rarsdk_LaPbkdf2HmacSha256(const char *password,
                                        const unsigned char *salt, size_t saltLen,
                                        unsigned int iterations,
                                        unsigned char *out, size_t outLen)
@@ -58,27 +58,27 @@ int RARCALL rarsdk_LaPbkdf2HmacSha256(const char *password,
     return 0;
 }
 
-void RARCALL rarsdk_LaSha256Init(rarsdk_la_sha256_ctx *ctx)
+RARAPI void RARCALL rarsdk_LaSha256Init(rarsdk_la_sha256_ctx *ctx)
 {
     if (!ctx) return;
     learnarc::sha256_init(reinterpret_cast<learnarc::Sha256Ctx*>(ctx));
 }
 
-void RARCALL rarsdk_LaSha256Update(rarsdk_la_sha256_ctx *ctx,
+RARAPI void RARCALL rarsdk_LaSha256Update(rarsdk_la_sha256_ctx *ctx,
                                     const void *data, size_t n)
 {
     if (!ctx) return;
     learnarc::sha256_update(reinterpret_cast<learnarc::Sha256Ctx*>(ctx), data, n);
 }
 
-void RARCALL rarsdk_LaSha256Final(rarsdk_la_sha256_ctx *ctx,
+RARAPI void RARCALL rarsdk_LaSha256Final(rarsdk_la_sha256_ctx *ctx,
                                    unsigned char out[32])
 {
     if (!ctx || !out) return;
     learnarc::sha256_final(reinterpret_cast<learnarc::Sha256Ctx*>(ctx), out);
 }
 
-void RARCALL rarsdk_LaSha256(const void *data, size_t n, unsigned char out[32])
+RARAPI void RARCALL rarsdk_LaSha256(const void *data, size_t n, unsigned char out[32])
 {
     if (!out) return;
     learnarc::sha256(data, n, out);

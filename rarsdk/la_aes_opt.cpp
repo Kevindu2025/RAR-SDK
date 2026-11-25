@@ -120,7 +120,7 @@ struct LaAesHandle {
     LaAesNiCtx        hw;
 };
 
-rarsdk_la_aes RARCALL rarsdk_LaAesInit(const void *key, unsigned int keyBits)
+RARAPI rarsdk_la_aes RARCALL rarsdk_LaAesInit(const void *key, unsigned int keyBits)
 {
     if (!key) return NULL;
     if (keyBits != 128 && keyBits != 192 && keyBits != 256) return NULL;
@@ -137,7 +137,7 @@ rarsdk_la_aes RARCALL rarsdk_LaAesInit(const void *key, unsigned int keyBits)
     return (rarsdk_la_aes)h;
 }
 
-void RARCALL rarsdk_LaAesEncryptBlock(rarsdk_la_aes ctx,
+RARAPI void RARCALL rarsdk_LaAesEncryptBlock(rarsdk_la_aes ctx,
                                        const void *in16, void *out16)
 {
     if (!ctx) return;
@@ -152,7 +152,7 @@ void RARCALL rarsdk_LaAesEncryptBlock(rarsdk_la_aes ctx,
     }
 }
 
-void RARCALL rarsdk_LaAesDecryptBlock(rarsdk_la_aes ctx,
+RARAPI void RARCALL rarsdk_LaAesDecryptBlock(rarsdk_la_aes ctx,
                                        const void *in16, void *out16)
 {
     if (!ctx) return;
@@ -171,7 +171,7 @@ void RARCALL rarsdk_LaAesDecryptBlock(rarsdk_la_aes ctx,
 
 #define CBC_BATCH 8
 
-void RARCALL rarsdk_LaAesCbcEncrypt(rarsdk_la_aes ctx, const void *iv16,
+RARAPI void RARCALL rarsdk_LaAesCbcEncrypt(rarsdk_la_aes ctx, const void *iv16,
                                      const void *in, void *out, size_t bytes)
 {
     if (!ctx || !iv16 || (bytes && (!in || !out))) return;
@@ -213,7 +213,7 @@ void RARCALL rarsdk_LaAesCbcEncrypt(rarsdk_la_aes ctx, const void *iv16,
     }
 }
 
-void RARCALL rarsdk_LaAesCbcDecrypt(rarsdk_la_aes ctx, const void *iv16,
+RARAPI void RARCALL rarsdk_LaAesCbcDecrypt(rarsdk_la_aes ctx, const void *iv16,
                                      const void *in, void *out, size_t bytes)
 {
     if (!ctx || !iv16 || (bytes && (!in || !out))) return;
@@ -256,7 +256,7 @@ void RARCALL rarsdk_LaAesCbcDecrypt(rarsdk_la_aes ctx, const void *iv16,
     }
 }
 
-void RARCALL rarsdk_LaAesFree(rarsdk_la_aes ctx)
+RARAPI void RARCALL rarsdk_LaAesFree(rarsdk_la_aes ctx)
 {
     if (!ctx) return;
     LaAesHandle *h = (LaAesHandle*)ctx;

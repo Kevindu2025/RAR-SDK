@@ -125,6 +125,47 @@ static void write_block(RARSDK_WRITER *w, unsigned htype, unsigned hflags,
   buf_add(&hdr, vs, vsn);
   buf_add(&hdr, blk.data, blk.size);
 
+  /* Header encryption (RAR5 -hp). UnRAR's Archive::FullHeaderSize() treats an
+     encrypted header as  IV[16] + ALIGN(HeadSize,16), i.e. every block after
+     HEAD_CRYPT carries its own 16-byte IV, the plaintext header (CRC + size
+     vint + body) is zero padded up to the AES block size, and the whole thing
+     is AES-256-CBC encrypted with the CHFL key. The data area is not encrypted
+     here - file data has its own FHEXTRA_CRYPT keys. */
+  int encHead = w->headerEncrypted && htype != HEAD_CRYPT;
+  unsigned char iv[16];
+  memset(iv, 0, sizeof iv);
+  size_t plainSize = hdr.size;
+
+  if (encHead) {
+    size_t pad = (16 - (hdr.size & 15)) & 15;
+    for (size_t i = 0; i < pad; i++) buf_add1(&hdr, 0);
+
+    /* The first encrypted header (MAIN) uses the InitV that CreateOpen wrote
+       right after HEAD_CRYPT; every later block gets a fresh IV of its own,
+       written immediately before the encrypted bytes. */
+    if (htype == HEAD_MAIN) memcpy(iv, w->hdrInitV, 16);
+    else                    rs_rand_bytes(iv, 16);
+
+    if (htype == HEAD_MAIN) {
+      buf_free(&w->mainHdr); buf_init(&w->mainHdr);
+      buf_add(&w->mainHdr, hdr.data, hdr.size);
+      w->mainHdrPlain = plainSize;
+      memcpy(w->mainHdrIV, iv, 16);
+      w->mainHdrOff = (unsigned long long)_ftelli64(w->f);
+    }
+
+    if (htype != HEAD_MAIN) fwrite(iv, 1, 16, w->f);
+    RARSDK_AES aes;
+    rs_aes_init(&aes, 0 /*encrypt*/, w->hdrKey, 256, iv);
+    rs_aes_cbc(&aes, hdr.data, hdr.size);
+    memset(&aes, 0, sizeof aes);
+  } else if (htype == HEAD_MAIN) {
+    buf_free(&w->mainHdr); buf_init(&w->mainHdr);
+    buf_add(&w->mainHdr, hdr.data, hdr.size);
+    w->mainHdrPlain = plainSize;
+    w->mainHdrOff = (unsigned long long)_ftelli64(w->f);
+  }
+
   fwrite(hdr.data, 1, hdr.size, w->f);
   if (data && dataSize)
     fwrite(data, 1, dataSize, w->f);
@@ -189,17 +230,25 @@ RARAPI RARSDK_WRITER* RARCALL rarsdk_CreateOpen(const struct rarsdk_create_param
     unsigned char dg[32]; sha256(w->hdrPswCheck, 8, dg);
     buf_add(&body, dg, 4);
 
-    write_block(w, HEAD_CRYPT, HFL_DATA, body.data, body.size, NULL, 0,
-                w->hdrInitV, 16);
+    /* HEAD_CRYPT has no data area: its header flags are 0 and the 16-byte
+       InitV follows the header as raw bytes. That InitV is the IV of the
+       first encrypted header (MAIN); every later block brings its own. */
+    write_block(w, HEAD_CRYPT, 0, body.data, body.size, NULL, 0, NULL, 0);
     buf_free(&body);
 
-    w->hdrAES = (RARSDK_AES*)malloc(sizeof(RARSDK_AES));
-    rs_aes_init(w->hdrAES, 0 /*encrypt*/, key, 256, w->hdrInitV);
+    /* The MAIN block starts here, IV included: RAR5 locator offsets are
+       relative to the block start and UnRAR's CurBlockPos points at the IV
+       of an encrypted block (see Archive::FullHeaderSize). */
+    w->mainStart = (unsigned long long)_ftelli64(w->f);
+    fwrite(w->hdrInitV, 1, 16, w->f);
+
+    memcpy(w->hdrKey, key, 32);
     memset(key, 0, sizeof key); memset(hashKey, 0, sizeof hashKey);
   }
 
   /* --- MAIN header with RR locator (offset patched at close) --- */
-  w->mainStart = (unsigned long long)_ftelli64(w->f);
+  if (!w->headerEncrypted)   /* encrypted: already set before the InitV */
+    w->mainStart = (unsigned long long)_ftelli64(w->f);
 
   Buf extra; buf_init(&extra);
   if (w->rrPercent) {
@@ -530,52 +579,57 @@ RARAPI int RARCALL rarsdk_CreateClose(RARSDK_WRITER *w)
       buf_free(&body); buf_free(&extraS);
       free(sd); free(cov);
 
-      /* patch MAIN locator RR offset (rel to MAIN start), 5-byte padded vint */
+      /* patch MAIN locator RR offset (rel to MAIN start), 5-byte padded vint.
+         The plaintext MAIN header was retained by write_block(), so the patch
+         works for encrypted headers too: fix the buffer, recompute the CRC and
+         re-encrypt with the same IV. */
       {
         unsigned long long rrRel = rrStart - w->mainStart;
-        /* our locator extra record: flags vint 0x02 (RR) + one 5-byte
-           placeholder 80 80 80 80 00.  Region = [mainStart..dataStart). */
-        size_t region = (size_t)(w->dataStart - w->mainStart);
-        unsigned char *reg = (unsigned char*)malloc(region);
-        if (reg) {
-          /* separate read handle: 'wb' stream rejects fread on MSVC */
-          FILE *rf = _wfopen(w->arcName, L"rb");
-          if (rf) {
-            _fseeki64(rf, (long long)w->mainStart, SEEK_SET);
-            size_t got = fread(reg, 1, region, rf);
-            fclose(rf);
-            if (got == region) {
-              for (size_t i = 0; i + 5 < region; i++) {
-                if (reg[i] == 0x02 &&   /* locator flags: RR only */
-                    reg[i+1] == 0x80 && reg[i+2] == 0x80 && reg[i+3] == 0x80 &&
-                    reg[i+4] == 0x80 && reg[i+5] == 0x00) {  /* placeholder */
-                  reg[i+1] = (unsigned char)((rrRel      ) & 0x7f) | 0x80;
-                  reg[i+2] = (unsigned char)((rrRel >> 7 ) & 0x7f) | 0x80;
-                  reg[i+3] = (unsigned char)((rrRel >> 14) & 0x7f) | 0x80;
-                  reg[i+4] = (unsigned char)((rrRel >> 21) & 0x7f) | 0x80;
-                  reg[i+5] = (unsigned char)((rrRel >> 28) & 0x7f);
-                  /* recompute MAIN CRC: crc(4) + vint size + content */
-                  unsigned long long hsize = 0; unsigned shift = 0; size_t vi = 4;
-                  for (;;) {
-                    unsigned char c = reg[vi++];
-                    hsize |= (unsigned long long)(c & 0x7f) << shift;
-                    shift += 7;
-                    if (!(c & 0x80)) break;
-                  }
-                  unsigned newCrc = rarsdk_CRC32(0xffffffff, reg + 4,
-                                     (size_t)(vi - 4 + hsize)) ^ 0xffffffff;
-                  reg[0] = (unsigned char)newCrc; reg[1] = (unsigned char)(newCrc>>8);
-                  reg[2] = (unsigned char)(newCrc>>16); reg[3] = (unsigned char)(newCrc>>24);
-                  fflush(w->f);
-                  _fseeki64(w->f, (long long)w->mainStart, SEEK_SET);
-                  fwrite(reg, 1, region, w->f);
-                  fflush(w->f);
-                  break;
-                }
+        unsigned char *reg = w->mainHdr.data;
+        size_t region = w->mainHdrPlain;
+        int patched = 0;
+
+        if (reg && region > 6) {
+          for (size_t i = 0; i + 5 < region; i++) {
+            if (reg[i] == 0x02 &&   /* locator flags: RR only */
+                reg[i+1] == 0x80 && reg[i+2] == 0x80 && reg[i+3] == 0x80 &&
+                reg[i+4] == 0x80 && reg[i+5] == 0x00) {  /* placeholder */
+              reg[i+1] = (unsigned char)((rrRel      ) & 0x7f) | 0x80;
+              reg[i+2] = (unsigned char)((rrRel >> 7 ) & 0x7f) | 0x80;
+              reg[i+3] = (unsigned char)((rrRel >> 14) & 0x7f) | 0x80;
+              reg[i+4] = (unsigned char)((rrRel >> 21) & 0x7f) | 0x80;
+              reg[i+5] = (unsigned char)((rrRel >> 28) & 0x7f);
+              /* recompute MAIN CRC: crc(4) + vint size + content */
+              unsigned long long hsize = 0; unsigned shift = 0; size_t vi = 4;
+              for (;;) {
+                unsigned char c = reg[vi++];
+                hsize |= (unsigned long long)(c & 0x7f) << shift;
+                shift += 7;
+                if (!(c & 0x80)) break;
               }
+              unsigned newCrc = rarsdk_CRC32(0xffffffff, reg + 4,
+                                 (size_t)(vi - 4 + hsize)) ^ 0xffffffff;
+              reg[0] = (unsigned char)newCrc; reg[1] = (unsigned char)(newCrc>>8);
+              reg[2] = (unsigned char)(newCrc>>16); reg[3] = (unsigned char)(newCrc>>24);
+              patched = 1;
+              break;
             }
           }
-          free(reg);
+        }
+
+        if (patched) {
+          size_t writeLen = region;
+          if (w->headerEncrypted && w->mainHdr.size >= region) {
+            writeLen = (region + 15) & ~(size_t)15;
+            RARSDK_AES aes;
+            rs_aes_init(&aes, 0 /*encrypt*/, w->hdrKey, 256, w->mainHdrIV);
+            rs_aes_cbc(&aes, w->mainHdr.data, writeLen);
+            memset(&aes, 0, sizeof aes);
+          }
+          fflush(w->f);
+          _fseeki64(w->f, (long long)w->mainHdrOff, SEEK_SET);
+          fwrite(w->mainHdr.data, 1, writeLen, w->f);
+          fflush(w->f);
         }
         /* always restore write position to end of file */
         fflush(w->f);
@@ -597,8 +651,8 @@ endarc:
 
   fclose(w->f);
   free(w->passwordUtf8);
-  if (w->hdrAES) { memset(w->hdrAES, 0, sizeof *w->hdrAES); }
-  free(w->hdrAES);
+  memset(w->hdrKey, 0, sizeof w->hdrKey);
+  buf_free(&w->mainHdr);
   buf_free(&w->rrStream);
   free(w);
   return ret;

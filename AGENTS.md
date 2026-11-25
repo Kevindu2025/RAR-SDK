@@ -83,6 +83,7 @@ Individual programs in `rarsdk\bin\`:
 | `test_all.exe` | every public API function, per-assertion PASS/FAIL (94 assertions) |
 | `test_larc.exe` | LArc container + crypto/compression primitives |
 | `test_sdk.exe` | RAR5 end-to-end (legacy; hardcodes paths under `%LOCALAPPDATA%\Temp\opencode\rar_rev\rrtest\`) |
+| `test_hp.exe` | RAR5 header encryption (`-hp`) vs official `Rar.exe`; **only built when `Rar.exe` exists** (`..\Rar.exe` or `%RAREXE%`), otherwise reported as skipped |
 | `hashfile.exe` | BLAKE2sp + CRC32 of a file |
 | `bench.exe` | throughput of CRC32 / Blake2sp / AES / SHA-256 |
 
@@ -119,8 +120,16 @@ Individual programs in `rarsdk\bin\`:
   software fallback is in use (0). Output is identical either way; only
   throughput differs. Measured on this machine: ~5.2 GB/s with AES-NI vs
   ~375 MB/s for SHA-256, so AES is not the bottleneck.
-- **Known gap**: nothing verifies that `rarsdk.def` and the declarations in
-  `rarsdk.h` agree. A function can be declared and simply not exported.
+- **Export surface is checked, not assumed**: `tools/check_exports.py`
+  (`--dll` mode) compares `rarsdk.h` declarations, `rarsdk.def` and the DLL's
+  real export table, and `build_tests.bat` runs it. This was added after
+  `rarsdk_LArcWriterFree` turned out to be listed in the `.def` but exported as
+  an alias of `rarsdk_LArcReaderClose`: the definitions in `la_*.cpp` sat inside
+  `extern "C"` but lacked `RARAPI` (`__declspec(dllexport)`), so the linker
+  resolved the name to a neighbouring symbol. Both bodies were `delete ptr` at
+  the time, so every test still passed. **Every `rarsdk_*` definition in
+  `la_*.cpp` needs the `RARAPI` prefix**; `tools/fix_export_attrs.py` can add
+  any that are missing.
 
 ## Reverse engineering (`_rev/`) — research branch only
 
