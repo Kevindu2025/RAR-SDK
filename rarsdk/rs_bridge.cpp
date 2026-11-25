@@ -56,6 +56,35 @@ RARAPI void RARCALL rarsdk_SetCallback(void *hArc, UNRARCALLBACK callback,
   RARSetCallback((HANDLE)hArc, callback, (LPARAM)userData);
 }
 
+/* UnRAR's dll interface stores a password by calling CharToWide(), which on
+   Windows decodes the buffer with CP_ACP - not UTF-8 (see unrar/unicode.cpp and
+   unrar/dll.cpp:463). Handing it UTF-8 bytes therefore mangles every non-ASCII
+   password: the writer hashes UTF-8 (CryptData::SetKey50 -> WideToUtf) while the
+   reader re-interprets those bytes in the ANSI code page, so the KDF never
+   matches and a correct password is reported as wrong.
+   Convert to the ANSI code page here so both sides agree. Returns 0 when the
+   password cannot be represented there (the character would become '?'), so
+   callers can report an honest failure instead of testing a different
+   password. */
+static int narrow_password(const wchar_t *password, char *dst, size_t cap)
+{
+  dst[0] = 0;
+  if (!password || !*password) return 1;
+
+  UINT acp = GetACP();
+  /* WC_NO_BEST_FIT_CHARS is invalid together with CP_UTF8. */
+  DWORD flags = (acp == CP_UTF8) ? 0 : WC_NO_BEST_FIT_CHARS;
+  BOOL usedDefault = FALSE;
+  int n = WideCharToMultiByte(acp, flags, password, -1, dst, (int)cap, NULL,
+                              (flags & WC_NO_BEST_FIT_CHARS) ? &usedDefault : NULL);
+  if (n <= 0 || usedDefault) {
+    if (n > 0) memset(dst, 0, (size_t)n);
+    dst[0] = 0;
+    return 0;
+  }
+  return 1;
+}
+
 RARAPI void RARCALL rarsdk_SetPassword(void *hArc, const char *password)
 {
   RARSetPassword((HANDLE)hArc, (char*)password);
@@ -63,14 +92,15 @@ RARAPI void RARCALL rarsdk_SetPassword(void *hArc, const char *password)
 
 RARAPI void RARCALL rarsdk_SetPasswordW(void *hArc, const wchar_t *password)
 {
-  /* UnRAR DLL takes narrow password; convert */
-  char narrow[512];
-  if (!password) { narrow[0] = 0; }
-  else {
+  char narrow[1024];
+  if (!narrow_password(password, narrow, sizeof narrow)) {
+    /* No way to report an error from a void setter; fall back to UTF-8, which
+       is what a UTF-8 ANSI code page expects and what older SDK builds did. */
     int n = WideCharToMultiByte(CP_UTF8, 0, password, -1, narrow, sizeof narrow, NULL, NULL);
     if (n <= 0) narrow[0] = 0;
   }
   RARSetPassword((HANDLE)hArc, narrow);
+  memset(narrow, 0, sizeof narrow);
 }
 
 static int g_pwCallbackMode = 0; /* unused placeholder */
@@ -96,9 +126,11 @@ RARAPI int RARCALL rarsdk_TestArchive(const wchar_t *arcName, const wchar_t *pas
   HANDLE h = RAROpenArchiveEx(&od);
   if (!h) return od.OpenResult ? od.OpenResult : RARSDK_E_IO;
   if (password) {
-    char narrow[512];
-    int n = WideCharToMultiByte(CP_UTF8, 0, password, -1, narrow, sizeof narrow, NULL, NULL);
-    if (n <= 0) narrow[0] = 0;
+    char narrow[1024];
+    if (!narrow_password(password, narrow, sizeof narrow)) {
+      RARCloseArchive(h);
+      return RARSDK_E_UNSUPPORTED;
+    }
     RARSetPassword(h, narrow);
     memset(narrow, 0, sizeof narrow);
   }
@@ -108,9 +140,9 @@ RARAPI int RARCALL rarsdk_TestArchive(const wchar_t *arcName, const wchar_t *pas
   for (;;) {
     int r = RARReadHeaderEx(h, &hd);
     if (r == ERAR_END_ARCHIVE) break;
-    if (r != 0) { rc = r == ERAR_BAD_PASSWORD ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
+    if (r != 0) { rc = (r == ERAR_BAD_PASSWORD || r == ERAR_MISSING_PASSWORD) ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
     int pr = RARProcessFileW(h, RAR_TEST, NULL, NULL);
-    if (pr != 0) { rc = pr == ERAR_BAD_PASSWORD ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
+    if (pr != 0) { rc = (pr == ERAR_BAD_PASSWORD || pr == ERAR_MISSING_PASSWORD) ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
   }
   RARCloseArchive(h);
   return rc;
@@ -127,9 +159,11 @@ RARAPI int RARCALL rarsdk_ExtractArchive(const wchar_t *arcName,
   HANDLE h = RAROpenArchiveEx(&od);
   if (!h) return od.OpenResult ? od.OpenResult : RARSDK_E_IO;
   if (password) {
-    char narrow[512];
-    int n = WideCharToMultiByte(CP_UTF8, 0, password, -1, narrow, sizeof narrow, NULL, NULL);
-    if (n <= 0) narrow[0] = 0;
+    char narrow[1024];
+    if (!narrow_password(password, narrow, sizeof narrow)) {
+      RARCloseArchive(h);
+      return RARSDK_E_UNSUPPORTED;
+    }
     RARSetPassword(h, narrow);
     memset(narrow, 0, sizeof narrow);
   }
@@ -139,9 +173,9 @@ RARAPI int RARCALL rarsdk_ExtractArchive(const wchar_t *arcName,
   for (;;) {
     int r = RARReadHeaderEx(h, &hd);
     if (r == ERAR_END_ARCHIVE) break;
-    if (r != 0) { rc = r == ERAR_BAD_PASSWORD ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
+    if (r != 0) { rc = (r == ERAR_BAD_PASSWORD || r == ERAR_MISSING_PASSWORD) ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
     int pr = RARProcessFileW(h, RAR_EXTRACT, destDir, NULL);
-    if (pr != 0) { rc = pr == ERAR_BAD_PASSWORD ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
+    if (pr != 0) { rc = (pr == ERAR_BAD_PASSWORD || pr == ERAR_MISSING_PASSWORD) ? RARSDK_E_PASSWORD : RARSDK_E_FORMAT; break; }
   }
   RARCloseArchive(h);
   return rc;

@@ -20,8 +20,12 @@ Part 2. RAR5 creation (clean-room writer, store method) with full
         * vint encoding, CRC32 header checksums
         * BLAKE2sp file hashes (mirror of UnRAR blake2s/blake2sp)
         * AES-256 file encryption (PSWCHECK|HASHMAC, HMAC-SHA256
-          transformed CRC32, 16-byte block padding) - verified by
-          'rar t -p<password>' from WinRAR 7.23
+          transformed CRC32, 16-byte block padding), including empty files,
+          which WinRAR encrypts too - verified by 'rar t -p<password>'
+          from WinRAR 7.23
+        * passwords are Unicode: the writer hashes UTF-8, and the extraction
+          bridge converts to the ANSI code page that UnRAR's dll interface
+          expects, so 'P@ssw0rd-中文' works in both directions
         * header encryption (-hp style): HEAD_CRYPT (flags=0, InitV stored
           as raw bytes after the header, no data area), then every following
           header is  IV[16] + AES-256-CBC(ALIGN(header,16))  with its own
@@ -100,12 +104,15 @@ Layout
   test_all.c              every public API function, per-assertion PASS/FAIL
   test_sdk.c              end-to-end test for RAR5 paths
   test_larc.c             end-to-end test for LArc / primitives paths
-  test_hp.c               RAR5 header encryption vs official Rar.exe
+  test_hp.c               interop checks needing Rar.exe: -hp, non-ASCII
+                          passwords, encrypted empty files, RR repair
   hashfile.c              small CLI: BLAKE2sp+CRC32 of a file
   bench.c                 throughput of CRC32 / Blake2sp / AES / SHA-256
   unrar/                  official UnRAR 7.23 sources (extraction engine)
 
   tools/check_exports.py  verify rarsdk.h <-> rarsdk.def <-> the DLL export table
+  tools/interop_matrix.py drive the writer through ctypes and check every
+                          archive with the official Rar.exe (needs Rar.exe)
   tools/inspect_hp.py     decrypt and dump a RAR5 header chain (-hp archives)
   tools/rar5_kdf.py       reference RAR5 KDF (mirrors UnRAR crypt5.cpp)
   tools/gen_kdf_vectors.py  emit C initialisers from the reference KDF
@@ -137,13 +144,19 @@ Tests
     test_larc.exe   LArc container + primitives end-to-end
     test_sdk.exe    RAR5 end-to-end (legacy; hardcodes paths under
                     %LOCALAPPDATA%\Temp\opencode\rar_rev\rrtest\)
-    test_hp.exe     RAR5 header encryption vs official Rar.exe (interop only)
+    test_hp.exe     interop checks that need the official binary: header
+                    encryption, non-ASCII passwords, encrypted empty files,
+                    and a real 'rar r' recovery-record repair
     hashfile.exe    BLAKE2sp + CRC32 of a file
     bench.exe       throughput of CRC32 / Blake2sp / AES / SHA-256
 
   test_hp.exe needs the proprietary Rar.exe and is therefore only built when it
   is present (..\Rar.exe or %RAREXE%); otherwise the script reports it as
-  skipped. The rest of the suite runs on any checkout.
+  skipped. The rest of the suite runs on any checkout. On the research branch
+  build_tests.bat also runs tools/interop_matrix.py, a 37-case matrix that
+  creates archives for every flag combination (store/encrypt/encrypt-head/RR,
+  several KDF costs, empty and 70 KB payloads, Unicode names, damage+repair) and
+  holds each one against 'rar t', 'rar x' and 'rar r'.
 
   Inputs the suite must locate (rarsdk.h, Rar.exe) are resolved from the exe's
   own path, and every program chdirs into %TEMP%\rarsdk_test_<name> before
@@ -179,17 +192,25 @@ Note on the RAR5 KDF
   by the official WinRAR 7.23. That regression test is what catches this
   class of bug.
 
-Interop test matrix (WinRAR 7.23 x64, verified 2026-09-08, -hp rows 2026-11-25)
+Interop test matrix (WinRAR 7.23 x64; verified 2026-09-08, extended 2026-11-25)
 -------------------------------------------------------------------------------
   RAR5 plain store archive       rar t          all files OK
   RAR5 encrypted files archive   rar t -p***    data + PswCheck + MAC-CRC OK
-  RAR5 RR archive                rar t / rv    recovery record 100% OK / clean
+  RAR5 encrypted empty file      rar t          rejected (no password)
+                                 rar t -p***    all files OK
+  RAR5 encrypted, non-ASCII pw   rar t -p***    all files OK (UTF-16 password)
+  RAR5 RR archive                rar t / rv     recovery record 100% OK / clean
   RAR5 damaged RR archive        rar r          file recovered from RR
+  RAR5 encrypted + RR, damaged   rar r -p***    file recovered from RR
   RAR5 -hp archive               rar t -p***    all files OK
   RAR5 -hp archive               rar t          rejected (no password)
   RAR5 -hp + RR archive          rar t -p***    all files OK
   RAR5 -hp + RR, 1 byte flipped  rar r -p***    file recovered, rar t clean
+  KDF lg2 12 / 15 / 16 / 20      rar t -p***    all files OK (files and -hp)
   SDK self test/extract          -              OK; wrong password => -5
+
+  tools/interop_matrix.py automates these as 37 cases and also byte-compares
+  'rar x' output with the input (see Tests below).
 
   Header-encrypted archives cannot be walked by rarsdk_RecoverArchive(): it
   parses block headers by hand, and those are encrypted. It returns

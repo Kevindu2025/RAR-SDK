@@ -593,6 +593,66 @@ static void test_part1_2_rar5(void)
     }
     EXPECT(rarsdk_ExtractArchive(L"sdkenc.rar", L"sdkenc_bad", L"wrong") == RARSDK_E_PASSWORD);
 
+    /* No password at all must be reported as a password problem, not as a
+       format error: UnRAR answers ERAR_MISSING_PASSWORD (22), not
+       ERAR_BAD_PASSWORD (24). */
+    EXPECT(rarsdk_TestArchive(L"sdkenc.rar", NULL) == RARSDK_E_PASSWORD);
+    EXPECT(rarsdk_TestArchive(L"sdkenc.rar", L"") == RARSDK_E_PASSWORD);
+
+    /* Empty payloads: CreateAddData(name, NULL, 0) must store an empty file
+       (it used to fall into the "read from disk" branch and _wfopen(NULL)
+       fail-fasted the whole process), and with file encryption the empty
+       entry must still be encrypted like WinRAR does - otherwise the archive
+       is readable, and testable, without the password. */
+    {
+        struct rarsdk_create_params cp; memset(&cp, 0, sizeof cp);
+        cp.arcName = L"sdkempty.rar";
+        RARSDK_WRITER *w = rarsdk_CreateOpen(&cp);
+        EXPECT(w != NULL);
+        if (w) {
+            EXPECT(rarsdk_CreateAddData(w, L"empty.bin", NULL, 0) == 0);
+            EXPECT(rarsdk_CreateClose(w) == 0);
+        }
+        EXPECT(rarsdk_TestArchive(L"sdkempty.rar", NULL) == 0);
+    }
+    {
+        struct rarsdk_create_params cp; memset(&cp, 0, sizeof cp);
+        cp.arcName = L"sdkenc_empty.rar";
+        cp.flags = RARSDK_WF_ENCRYPT_FILES;
+        cp.password = L"secret123";
+        RARSDK_WRITER *w = rarsdk_CreateOpen(&cp);
+        EXPECT(w != NULL);
+        if (w) {
+            EXPECT(rarsdk_CreateAddData(w, L"empty.bin", NULL, 0) == 0);
+            EXPECT(rarsdk_CreateClose(w) == 0);
+        }
+        EXPECT(rarsdk_TestArchive(L"sdkenc_empty.rar", L"secret123") == 0);
+        EXPECT(rarsdk_TestArchive(L"sdkenc_empty.rar", NULL) == RARSDK_E_PASSWORD);
+    }
+
+    /* Non-ASCII password. The RAR5 KDF hashes the password as UTF-8, but
+       UnRAR's dll interface decodes the narrow password with the ANSI code
+       page, so the bridge has to convert. Passing UTF-8 there made a correct
+       password look wrong for every character outside ASCII. */
+    {
+        const wchar_t *upw = L"P@ssw0rd-\u4e2d\u6587";
+        struct rarsdk_create_params cp; memset(&cp, 0, sizeof cp);
+        cp.arcName = L"sdkenc_uni.rar";
+        cp.flags = RARSDK_WF_ENCRYPT_FILES;
+        cp.password = upw;
+        RARSDK_WRITER *w = rarsdk_CreateOpen(&cp);
+        EXPECT(w != NULL);
+        if (w) {
+            unsigned char d[700];
+            for (size_t i = 0; i < sizeof d; i++) d[i] = (unsigned char)(i * 17 + 3);
+            EXPECT(rarsdk_CreateAddData(w, L"uni.bin", d, sizeof d) == 0);
+            EXPECT(rarsdk_CreateClose(w) == 0);
+        }
+        EXPECT(rarsdk_TestArchive(L"sdkenc_uni.rar", upw) == 0);
+        EXPECT(rarsdk_TestArchive(L"sdkenc_uni.rar", L"P@ssw0rd-\u4e2d\u6587x") == RARSDK_E_PASSWORD);
+        EXPECT(rarsdk_ExtractArchive(L"sdkenc_uni.rar", L"sdkenc_uni_out", upw) == 0);
+    }
+
     /* AddFile from real disk */
     {
         write_file_w(L"sdksrc.bin", "alpha bravo charlie delta echo", 31);

@@ -347,7 +347,15 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
   size_t dataSize = 0;
   if (inData) {
     data = inData; dataSize = inSize;
-  } else if (!ap->isDir) {
+  } else if (ap->isDir) {
+    /* directory entry: no payload */
+  } else if (!ap->srcName) {
+    /* rarsdk_CreateAddData(..., NULL, 0) is the documented way to store an
+       empty file. Without this branch it fell through to the file reader and
+       called _wfopen(NULL), which fail-fasts the host process. Anything with
+       a size but no buffer is a caller error. */
+    if (inSize != 0) { free(nameUtf8); return RARSDK_E_PARAM; }
+  } else {
     FILE *sf = wfopen_read(ap->srcName);
     if (!sf) { free(nameUtf8); return RARSDK_E_IO; }
     _fseeki64(sf, 0, SEEK_END);
@@ -367,7 +375,11 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
   rarsdk_Blake2sp(data ? data : (const unsigned char*)"", dataSize, blake);
   unsigned crc = rarsdk_CRC32(0xffffffff, data, dataSize) ^ 0xffffffff;
 
-  int encrypt = (w->flags & RARSDK_WF_ENCRYPT_FILES) && !ap->isDir && dataSize > 0;
+  /* WinRAR encrypts empty files too: it still writes the CRYPT extra (salt,
+     IV, PswCheck) and pads the data area to one AES block. Skipping empty
+     entries here made an "encrypted" archive fully readable - and testable -
+     without a password. */
+  int encrypt = (w->flags & RARSDK_WF_ENCRYPT_FILES) && !ap->isDir;
   unsigned char salt[16], initV[16], pswCheck[8];
   RARSDK_AES fa; RARSDK_AES *faPtr = NULL;
   unsigned char *packed = NULL;
@@ -378,6 +390,7 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
     unsigned char key[32], hashKey[32];
     rarsdk_Rar5KDF(w->passwordUtf8, salt, w->kdfLg2, key, hashKey, pswCheck);
     size_t packedSize = (dataSize + 15) & ~(size_t)15;  /* AES block pad */
+    if (packedSize == 0) packedSize = 16;   /* empty payload: one zero block */
     packed = (unsigned char*)calloc(1, packedSize ? packedSize : 1);
     if (!packed) { free(fileBuf); free(nameUtf8); return RARSDK_E_NOMEM; }
     if (dataSize) memcpy(packed, data, dataSize);
@@ -398,6 +411,7 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
     memset(key, 0, 32); memset(hashKey, 0, 32);
   }
   size_t storedDataSize = encrypt ? ((dataSize + 15) & ~(size_t)15) : dataSize;
+  if (encrypt && storedDataSize == 0) storedDataSize = 16;
 
   const unsigned char *storeData = encrypt && packed ? packed : data;
 
@@ -489,7 +503,14 @@ RARAPI int RARCALL rarsdk_CreateClose(RARSDK_WRITER *w)
       /* too large for single-record ND=1 clone; skip RR gracefully */
     } else {
       long X = (long)rrStart;
-      long Xpad = X + (X & 1);
+      /* The parity block must be exactly as long as the data block it shadows.
+         Rounding X up to an even size made the stored parity one byte longer
+         than the covered region whenever X was odd, and 'rar r' then rejected
+         the record ("cannot recover data") - which is exactly what happened for
+         encrypted files, whose packed size is AES-padded to a 16-byte multiple.
+         A clone record is N=1/M=1, so parity == data and the sizes must match
+         byte for byte. */
+      long Xpad = X;
       long subLen = 80 + Xpad;
 
       /* read covered data back from file (separate read-only handle:

@@ -106,6 +106,7 @@ test_larc.exe
 set RC2=%errorlevel%
 
 set RC3=0
+set RC4=0
 set RAN_HP=0
 if %HAVE_RAR% EQU 1 (
   echo.
@@ -113,6 +114,11 @@ if %HAVE_RAR% EQU 1 (
   test_hp.exe
   set RC3=!errorlevel!
   set RAN_HP=1
+
+  echo.
+  echo === running tools\interop_matrix.py ===
+  python "%SDK%tools\interop_matrix.py"
+  set RC4=!errorlevel!
 )
 
 echo.
@@ -122,13 +128,16 @@ if %RC1% EQU 0 (echo   test_all.exe   PASS) else (echo   test_all.exe   FAIL rc=
 if %RC2% EQU 0 (echo   test_larc.exe  PASS) else (echo   test_larc.exe   FAIL rc=%RC2%)
 if %RAN_HP% EQU 1 (
   if !RC3! EQU 0 (echo   test_hp.exe    PASS) else (echo   test_hp.exe    FAIL rc=!RC3!)
+  if !RC4! EQU 0 (echo   interop matrix PASS) else (echo   interop matrix FAIL rc=!RC4!)
 ) else (
   echo   test_hp.exe    SKIPPED ^(no Rar.exe^)
+  echo   interop matrix SKIPPED ^(no Rar.exe^)
 )
 
 if %RC1% NEQ 0 exit /b %RC1%
 if %RC2% NEQ 0 exit /b %RC2%
 if %RAN_HP% EQU 1 if !RC3! NEQ 0 exit /b !RC3!
+if %RAN_HP% EQU 1 if !RC4! NEQ 0 exit /b !RC4!
 echo.
 echo ALL TESTS PASSED
 exit /b 0

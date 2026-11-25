@@ -80,10 +80,10 @@ Individual programs in `rarsdk\bin\`:
 
 | Program | Covers |
 |---|---|
-| `test_all.exe` | every public API function, per-assertion PASS/FAIL (94 assertions) |
+| `test_all.exe` | every public API function, per-assertion PASS/FAIL (111 assertions) |
 | `test_larc.exe` | LArc container + crypto/compression primitives |
 | `test_sdk.exe` | RAR5 end-to-end (legacy; hardcodes paths under `%LOCALAPPDATA%\Temp\opencode\rar_rev\rrtest\`) |
-| `test_hp.exe` | RAR5 header encryption (`-hp`) vs official `Rar.exe`; **only built when `Rar.exe` exists** (`..\Rar.exe` or `%RAREXE%`), otherwise reported as skipped |
+| `test_hp.exe` | interop checks that need `Rar.exe`: header encryption (`-hp`), non-ASCII passwords, encrypted empty files, and a real `rar r` recovery-record repair. **Only built when `Rar.exe` exists** (`..\Rar.exe` or `%RAREXE%`), otherwise reported as skipped |
 | `hashfile.exe` | BLAKE2sp + CRC32 of a file |
 | `bench.exe` | throughput of CRC32 / Blake2sp / AES / SHA-256 |
 
@@ -133,6 +133,35 @@ Individual programs in `rarsdk\bin\`:
   the time, so every test still passed. **Every `rarsdk_*` definition in
   `la_*.cpp` needs the `RARAPI` prefix**; `tools/fix_export_attrs.py` can add
   any that are missing.
+- **UnRAR's dll password is ANSI, the RAR5 KDF is UTF-8.** `CryptData::SetKey50`
+  hashes `WideToUtf(password)`, but `RARSetPassword(char*)` decodes its argument
+  with `CharToWide()` → `MultiByteToWideChar(CP_ACP, ...)` (`unrar/dll.cpp:463`,
+  `unrar/unicode.cpp:85`). Passing UTF-8 bytes therefore mangles every
+  non-ASCII password — the writer and the reader disagree and a *correct*
+  password is reported as wrong (it even round-trips as `-5` in
+  `rarsdk_TestArchive`). `rs_bridge.cpp:narrow_password()` converts UTF-16 →
+  the ANSI code page before calling `RARSetPassword` and returns
+  `RARSDK_E_UNSUPPORTED` if a character is not representable there. Never
+  "simplify" that back to `CP_UTF8`; `test_all.c` and `test_hp.c` cover it with
+  `P@ssw0rd-中文`.
+- **A missing password is a password error, not a format error.** UnRAR answers
+  `ERAR_MISSING_PASSWORD` (22) and `ERAR_BAD_PASSWORD` (24); both must map to
+  `RARSDK_E_PASSWORD`.
+- **Empty files are encrypted too.** WinRAR writes the CRYPT extra (salt, IV,
+  PswCheck) even when the payload is 0 bytes and pads the data area to one AES
+  block. Skipping empty entries made an "encrypted" archive fully readable —
+  and testable — without the password.
+- **A recovery record's parity block must be exactly as long as its data
+  block.** The writer emits an N=1/M=1 clone record (parity == data), so
+  rounding the covered length up to an even size broke `rar r` whenever that
+  length was odd — which is the normal case with file encryption, because the
+  packed size is AES-padded to 16 bytes. `rar r` then said "cannot recover
+  data" and fell back to rebuilding. Keep `Xpad == X`.
+
+- `rarsdk_CreateAddData(w, name, NULL, 0)` stores an **empty file**; it must not
+  fall through to the "read from disk" branch, which used to call
+  `_wfopen(NULL)` and fail-fast the host process. Any non-zero size with a
+  `NULL` buffer is `RARSDK_E_PARAM`.
 
 ## Reverse engineering (`_rev/`) — research branch only
 
