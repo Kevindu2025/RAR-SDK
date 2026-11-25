@@ -181,15 +181,39 @@ Individual programs in `rarsdk\bin\`:
   `method > RARSDK_MBEST` (including PPMd 5) returns
   `RARSDK_E_UNSUPPORTED`. Verified end-to-end against `Rar.exe t/x` and
   `rar r` by `_rev/pack5/test_sdk_pack.py`.
+- **The RAR5 encoder mirrors WinRAR's dictionary buckets, not a fixed window.**
+  (Not on `main`: no hook is compiled there, every entry is stored and the
+  dictionary code stays 0 = 128 KB.)
+  `p50_dict_for_size()` picks the smallest 128 KB bucket strictly larger than
+  the file (cap 32 MB) and advertises it in `compInfo` bits 10..13, so matches
+  can use the same range WinRAR would. One dict-sized chunk is tokenized in one
+  pass (chunk boundaries no longer reset the matcher) and the output is split
+  into 128 KB Huffman blocks at token boundaries. Matches are chosen by
+  estimated gain (`len * litbits - cost`) rather than longest-match, and the
+  four cached distances plus `LastLength` are used as rep tokens (258+k / 257).
+  m3/m4 also try both the E8/E9 filter and the stride delta filter as complete
+  alternative parses and keep the smallest, so filters can never make output
+  bigger. Debug knobs (must be set in the environment **before** the process
+  starts; `getenv` cannot see runtime changes made by the test driver):
+  `P50_NOFILTER`, `P50_NODELTA`, `P50_NOLAZY`, `P50_NOREP`, `P50_LAZY_MARGIN`,
+  `P50_LAZY_MAXLEN`, `P50_TRIES`, `P50_BLOCK`.
+  Measured against `Rar.exe` (`bench_ratio.py`): m1 −8.5%, m2 −3.4%,
+  m3 +3.3%, m4 +3.0% on the small-file corpus; a 20 MB PE is +3%, a 20 MB
+  repetitive text +8% at m3. The remaining gap is the match finder: a hash
+  chain only visits `tries` candidates (96/512), and raising m3 to 512 tries
+  turns +8.2% into +4.3% but takes 40 s, while WinRAR needs 0.3 s. A binary-tree
+  matcher plus a two-pass optimal parse is the known next step.
 - **RAR4 PPMd is a separate research-only writer, never in the DLL.** RAR5 has
   no PPMd (that is RAR3/RAR4, method `0x35`, unpack version 29), so
   `_rev/pack4/` implements its own RAR4 container + PPMd encoder. It is
   deliberately not linked into `rarsdk.dll`: doing so would diverge
   `rarsdk.h`/`rarsdk.def` between `main` and `research`. `rar4pack.exe` is
   verified with official `Rar.exe t/x`, `UnRAR.exe t` and
-  `rarsdk_ExtractArchive` (`test_pack4.py`). Limits: store + PPMd only, ANSI
-  names, no RAR4 LZ/solid/encryption/RR, no PPM-internal LZ matches (larger
-  output than WinRAR's `-m5`). Keep it on `research`.
+  `rarsdk_ExtractArchive` (`test_pack4.py`). Non-ASCII names get a
+  `LHD_UNICODE` tail (raw UTF-16 groups, see `unrar/encname.cpp`), so emoji and
+  Cyrillic names survive `Rar.exe`/UnRAR. Limits: store + PPMd only, no RAR4
+  LZ/solid/encryption/RR, no PPM-internal LZ matches (larger output than
+  WinRAR's `-m5`). Keep it on `research`.
 
 - `rarsdk_CreateAddData(w, name, NULL, 0)` stores an **empty file**; it must not
   fall through to the "read from disk" branch, which used to call
