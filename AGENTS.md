@@ -87,8 +87,11 @@ Individual programs in `rarsdk\bin\`:
 | `hashfile.exe` | BLAKE2sp + CRC32 of a file |
 | `bench.exe` | throughput of CRC32 / Blake2sp / AES / SHA-256 |
 
-- The suite resolves paths relative to the **exe's own location**, so it runs
-  correctly from any working directory. Don't reintroduce relative paths.
+- The suite resolves *inputs* (`rarsdk.h`, `Rar.exe`) relative to the **exe's
+  own location**, and each program `chdir`s into `%TEMP%\rarsdk_test_<name>`
+  before writing its scratch archives. Never reintroduce CWD-relative inputs,
+  and never write test artifacts to the caller's CWD — running from `C:\` (not
+  writable) used to crash the suite.
 - `build_tests.bat` deletes each target exe **before** compiling, so a failed
   compile can never leave a stale binary behind to be run and reported as a
   pass. Keep that ordering.

@@ -20,6 +20,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
+#include <direct.h>
 #endif
 
 #include "rarsdk.h"
@@ -708,8 +709,26 @@ static void test_cross_official_rar(void)
 }
 
 /* ================================================================== */
+/* Every relative name in this file is a throw-away test artifact. Run from a
+   scratch directory so the suite works no matter what the caller's working
+   directory is - from a read-only CWD such as C:\ the first archive creation
+   would otherwise fail and take the rest of the run down with it. Inputs the
+   suite must locate (rarsdk.h, Rar.exe) are resolved from the exe path. */
+static void enter_scratch_dir(void)
+{
+#ifdef _WIN32
+    wchar_t tmp[MAX_PATH], dir[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    if (n == 0 || n >= MAX_PATH) return;
+    _snwprintf(dir, MAX_PATH, L"%srarsdk_test_all", tmp);
+    _wmkdir(dir);                       /* ok if it already exists */
+    _wchdir(dir);
+#endif
+}
+
 int main(void)
 {
+    enter_scratch_dir();
     fprintf(stdout, "=== rarsdk comprehensive test ===\n");
     fprintf(stdout, "DLL version: %d (RAR_DLL_VERSION=%d)\n",
             rarsdk_GetDllVersion(), RAR_DLL_VERSION);

@@ -20,6 +20,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <direct.h>
 #endif
 
 static int g_fail = 0;
@@ -301,8 +302,23 @@ static void test_larc_tamper(void)
     rarsdk_LArcReaderClose(r);
 }
 
+/* Archive/extract artifacts use relative names; keep them out of the caller's
+   working directory (see the same helper in test_all.c). */
+static void enter_scratch_dir(void)
+{
+#ifdef _WIN32
+    wchar_t tmp[MAX_PATH], dir[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    if (n == 0 || n >= MAX_PATH) return;
+    _snwprintf(dir, MAX_PATH, L"%srarsdk_test_larc", tmp);
+    _wmkdir(dir);
+    _wchdir(dir);
+#endif
+}
+
 int main(void)
 {
+    enter_scratch_dir();
     fprintf(stdout, "=== primitives ===\n");
     test_sha256();
     test_aes();

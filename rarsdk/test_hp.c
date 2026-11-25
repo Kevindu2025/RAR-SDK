@@ -19,6 +19,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <direct.h>
 #endif
 
 #include "rarsdk.h"
@@ -63,9 +64,24 @@ static const wchar_t *rar_exe(void)
     return path;
 }
 
+/* Archives are created under %TEMP%, not in the caller's working directory,
+   so the check also works when started from a read-only directory. */
+static void enter_scratch_dir(void)
+{
+#ifdef _WIN32
+    wchar_t tmp[MAX_PATH], dir[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    if (n == 0 || n >= MAX_PATH) return;
+    _snwprintf(dir, MAX_PATH, L"%srarsdk_test_hp", tmp);
+    _wmkdir(dir);
+    _wchdir(dir);
+#endif
+}
+
 int main(void)
 {
     const wchar_t *arc = L"hp_test.rar";
+    enter_scratch_dir();
 
     printf("=== RAR5 header encryption (-hp) interop check ===\n");
 

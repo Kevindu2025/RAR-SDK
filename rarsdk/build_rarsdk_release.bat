@@ -3,7 +3,13 @@ rem build_rarsdk_release.bat - release build of rarsdk.dll
 rem   * Whole-program optimization (/GL + /LTCG)
 rem   * NDEBUG (disable asserts)
 rem   * /arch:AVX2 (CPU SIMD where supported)
-rem   * /OPT:REF /OPT:ICF (drop unused + COMDAT folding)
+rem   * /OPT:REF /OPT:NOICF (drop unused, but keep COMDATs distinct)
+rem     ICF is deliberately OFF: it folds functions with identical bodies and
+rem     then records the export as 'name = othername'. rarsdk_LArcWriterFree
+rem     and rarsdk_LArcReaderClose are both just 'delete ptr', so with ICF the
+rem     export table claimed the writer free was bound to the reader close -
+rem     indistinguishable from a missing-dllexport bug. A few KB of DLL size is
+rem     a good trade for an unambiguous export table.
 rem   * Generates rarsdk.pdb alongside rarsdk.dll
 rem   * Stripped of any debug instrumentation
 setlocal enabledelayedexpansion
@@ -63,7 +69,7 @@ if %FAILED% GTR 0 goto :showerr
 rem ---- 6. link ----
 echo [3/3] linking rarsdk.dll...
 cd /d %SDK%
-link /nologo /LTCG /DLL /OPT:REF /OPT:ICF /DYNAMICBASE /NXCOMPAT /DEBUG ^
+link /nologo /LTCG /DLL /OPT:REF /OPT:NOICF /DYNAMICBASE /NXCOMPAT /DEBUG ^
   /OUT:%OUT%\rarsdk.dll /DEF:%SDK%\rarsdk.def /PDB:%OUT%\rarsdk.pdb ^
   %OBJ%\rar.obj %OBJ%\strlist.obj %OBJ%\strfn.obj %OBJ%\pathfn.obj %OBJ%\smallfn.obj ^
   %OBJ%\global.obj %OBJ%\file.obj %OBJ%\filefn.obj %OBJ%\filcreat.obj %OBJ%\archive.obj ^

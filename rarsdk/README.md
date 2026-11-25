@@ -145,8 +145,10 @@ Tests
   is present (..\Rar.exe or %RAREXE%); otherwise the script reports it as
   skipped. The rest of the suite runs on any checkout.
 
-  The suite resolves paths relative to the exe's own location, so it can be
-  run from any working directory.
+  Inputs the suite must locate (rarsdk.h, Rar.exe) are resolved from the exe's
+  own path, and every program chdirs into %TEMP%\rarsdk_test_<name> before
+  creating its scratch archives. Both matter: the suite must run from any
+  working directory, including a read-only one such as C:\.
 
   build_tests.bat also runs tools/check_exports.py, which cross-checks the
   public declarations in rarsdk.h against rarsdk.def and the DLL's real export

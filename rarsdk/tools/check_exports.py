@@ -86,7 +86,9 @@ def dll_symbols():
         m = re.match(r'\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)(?:\s*=\s*(\S+))?', line)
         if m:
             names.add(m.group(1))
-            if m.group(2):
+            # /LTCG prints "name = name" for every export; only a cross-name
+            # binding means the linker resolved the export to another symbol.
+            if m.group(2) and m.group(2) != m.group(1):
                 aliases[m.group(1)] = m.group(2)
     return names, aliases
 
