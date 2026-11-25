@@ -105,6 +105,24 @@ Build
 
   The script caches objects in obj\; delete obj\ to force full rebuild.
 
+  build_rarsdk_release.bat additionally enables /openmp, /GL, /LTCG and
+  /arch:AVX2, and always recompiles from scratch into obj_release\.
+
+Note on the RAR5 KDF
+--------------------
+  rarsdk_Rar5KDF() implements UnRAR 7.23's PBKDF2 (unrar/crypt5.cpp), which
+  derives three checkpoints - Key, HashKey and PswCheck - from a SINGLE
+  serial chain over a shared accumulator:
+
+      uint CurCount[] = { Count-1, 16, 16 };
+
+  These three segments must never run concurrently. An earlier revision of
+  rs_writer.cpp parallelised them with OpenMP over shared state, which
+  silently produced wrong keys for lg2 >= 12 (WinRAR's default is lg2=15) and
+  made the SDK unable to decrypt its own archives. The loop is now strictly
+  serial; rarsdk/tools/rar5_kdf.py is an independent reference implementation
+  of the same algorithm and is used to cross-check it.
+
 Interop test matrix (WinRAR 7.23 x64, verified 2026-09-08)
 ----------------------------------------------------------
   RAR5 plain store archive       rar t          all files OK
@@ -112,6 +130,10 @@ Interop test matrix (WinRAR 7.23 x64, verified 2026-09-08)
   RAR5 RR archive                rar t / rv    recovery record 100% OK / clean
   RAR5 damaged RR archive        rar r          file recovered from RR
   SDK self test/extract          -              OK; wrong password => -5
+
+  The official Rar.exe used as the oracle lives on the repository's
+  'research' branch (it is a proprietary redistribution). See
+  ../fetch_winrar.bat and ../PUBLISHING.md.
 
 LArc test matrix (test_larc.exe, 2026-09-10)
 --------------------------------------------
