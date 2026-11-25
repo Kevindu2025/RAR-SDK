@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  "mcp": {
+    "rea-light": {
+      "type": "local",
+      "command": ["npx", "-y", "rea-light-mcp"],
+      "enabled": true,
+      "timeout": 120000
+    }
+    // 如需临时禁用完整的 REA MCP，可显式保留其条目并设为 false：
+    // "rea": { "type": "local", "command": ["npx", "-y", "rea-agents@latest", "mcp"], "enabled": false }
+  },
+
+  "plugin": [
+    "opencode-slim-system",
+    "opencode-agents-local"
+  ]
+}

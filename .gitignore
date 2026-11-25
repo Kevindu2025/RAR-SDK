@@ -1,0 +1,79 @@
+# ============================================================================
+# rarsdk / RAR research repo - ignore rules
+#
+# Two branches live in this repository:
+#   main      - PUBLISHABLE. Source + licenses + docs only.
+#   research  - NOT PUBLISHABLE. Adds reverse-engineering material and
+#               WinRAR binaries (EULA-restricted, plus IDA databases).
+#
+# This .gitignore governs the `main` branch. On `research` the paths listed
+# here are force-added (git add -f) because they must be versioned there.
+# ============================================================================
+
+# --- Reverse-engineering material (research branch only) --------------------
+/_rev/
+/Rar.exe.i64
+
+# --- WinRAR / RAR binaries - proprietary, EULA restricted ------------------
+# These are the official WinRAR 7.23 distribution and the RarExt shell
+# extension. Not redistributable.
+/*.exe
+/*.dll
+/*.SFX
+/*.i64
+/*.obj
+/*.lng
+/*.pri
+/*.txt
+/*.htm
+/*.lst
+/Descript.ion
+/RarArc.UWP.tar
+/RarFiles.lst
+/Uninstall.lst
+/Order.htm
+/WhatsNew.txt
+
+# --- RAR archives produced by the test harnesses (scratch, not source) ------
+/*.rar
+
+# --- Build outputs ---------------------------------------------------------
+/rarsdk/bin/
+/rarsdk/obj/
+/rarsdk/obj_release/
+/rarsdk/sdkout/
+/rarsdk/out_*/
+/learnarc/learnarc.exe
+/learnarc/test/files/
+/learnarc/test/out/
+
+# --- Test scratch produced by the test harnesses ----------------------------
+/rarsdk/*.rar
+/rarsdk/*.la
+/rarsdk/*.obj
+/rarsdk/err*.txt
+/rarsdk/out*.txt
+/rarsdk/probe*.txt
+/rarsdk/sdk*.bin
+/rarsdk/test_all_src.txt
+/rarsdk/sdkenc_out/
+/rarsdk/sdkenc_bad/
+/rarsdk/sdkout/
+/rarsdk/fixed.*.rar
+/rarsdk/rebuilt.*.rar
+
+# --- Editor / OS noise -----------------------------------------------------
+*.pdb
+*.ilk
+*.exp
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.swp
+*~
+
+# --- Python bytecode from the analysis helpers -----------------------------
+__pycache__/
+*.pyc

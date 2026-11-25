@@ -1,0 +1,34 @@
+# Normalize line endings: keep LF in the repository, check out CRLF on
+# Windows. Source files here are Windows-centric (MSVC, .bat), but the
+# repository itself stays platform-neutral so the two branches can be
+# diffed and merged cleanly on any host.
+
+* text=auto eol=lf
+
+# Windows-native files: CRLF in the working tree.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets - never touch.
+*.exe binary
+*.dll binary
+*.obj binary
+*.lib binary
+*.pdb binary
+*.exp binary
+*.i64 binary
+*.SFX binary
+*.tar binary
+*.png binary
+*.ico binary
+*.lng binary
+*.pri binary
+*.tar.gz binary
+*.zip binary
+
+# The UnRAR upstream tree keeps its own conventions.
+rarsdk/unrar/** text eol=lf
+
+# LArc / IDA decompiler output in the research branch.
+_rev/** text eol=lf
