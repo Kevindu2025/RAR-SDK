@@ -34,6 +34,13 @@
 /Order.htm
 /WhatsNew.txt
 
+# RarArc.UWP.tar is the official WinRAR UWP shell extension MSIX bundle
+# (~282 MB, 1018 entries of per-language resources). It is a redistributable
+# download rather than source, and committing it would bloat the repository
+# permanently. Keep it out of BOTH branches; fetch it from rarlab.com if a
+# UWP build is needed.
+/RarArc.UWP/
+
 # --- RAR archives produced by the test harnesses (scratch, not source) ------
 /*.rar
 
