@@ -26,6 +26,8 @@ the UnRAR license and destroy the basis for publishing `main`.
 | `learnarc/` | Standalone teaching compressor `learnarc.exe`. Header-only C++ (`src/*.hpp`, namespace `learnarc`). CLI: `a/x/l/t` with `-m0` store `-m1` lzh `-m2` ppm, `-p<pw>`, `-o<order>`. |
 | `rarsdk/tools/` | Analysis helpers: `parse_rar5.py` (RAR5 structure dumper), `rar5_kdf.py` (reference KDF), `kdf_verify.c`, `kdf_diff.py`. |
 | `_rev/` | **[research branch only]** Reverse-engineering artifacts of WinRAR `Rar.exe` 7.23. IDA database `Rar.exe.i64` (root), decompiled pseudo-C in `_rev/*.c`, IDAPython scanners `scan*.py` → `scan*.txt`. **`_rev/REPORT.md` is the consolidated writeup — read it before re-deriving anything.** |
+| `_rev/pack5/` | **[research branch only]** RAR5 LZ77+Huffman encoder behind the `RARSDK_RAR5_PACK` hook. `rar5pack.cpp`, Python reference, interop tests. |
+| `_rev/pack4/` | **[research branch only]** RAR4 writer with store + PPMd (`rar4pack.exe`, `ppmd4.cpp`, `rar4write.cpp`). Standalone; **not linked into `rarsdk.dll`**. `README.md` explains scope and limits. |
 | root | **[research branch only]** WinRAR 7.23 binary distribution (`Rar.exe`, `UnRAR.exe`, `WinRAR.exe`, `*.SFX`, `*.lng`) + scratch `.obj` files. Binaries are the *oracle* for interop testing. |
 
 `dist/` is empty. `rarsdk/include/learnarc/` is a copy of `learnarc/src/` headers so C++ users can `#include` them directly.
@@ -59,6 +61,7 @@ rarsdk\build_rarsdk_release.bat  # release: /GL /LTCG /arch:AVX2 /O2, wipes obj_
 rarsdk\build_tests.bat           # build + run the test suite (test_all, test_larc)
 rarsdk\build_tests.bat /buildonly
 learnarc\build_learnarc.bat      # -> learnarc\learnarc.exe
+_rev\pack4\build_pack4.bat       # -> _rev\pack4\rar4pack.exe (research only)
 ```
 
 Gotchas:
@@ -178,6 +181,15 @@ Individual programs in `rarsdk\bin\`:
   `method > RARSDK_MBEST` (including PPMd 5) returns
   `RARSDK_E_UNSUPPORTED`. Verified end-to-end against `Rar.exe t/x` and
   `rar r` by `_rev/pack5/test_sdk_pack.py`.
+- **RAR4 PPMd is a separate research-only writer, never in the DLL.** RAR5 has
+  no PPMd (that is RAR3/RAR4, method `0x35`, unpack version 29), so
+  `_rev/pack4/` implements its own RAR4 container + PPMd encoder. It is
+  deliberately not linked into `rarsdk.dll`: doing so would diverge
+  `rarsdk.h`/`rarsdk.def` between `main` and `research`. `rar4pack.exe` is
+  verified with official `Rar.exe t/x`, `UnRAR.exe t` and
+  `rarsdk_ExtractArchive` (`test_pack4.py`). Limits: store + PPMd only, ANSI
+  names, no RAR4 LZ/solid/encryption/RR, no PPM-internal LZ matches (larger
+  output than WinRAR's `-m5`). Keep it on `research`.
 
 - `rarsdk_CreateAddData(w, name, NULL, 0)` stores an **empty file**; it must not
   fall through to the "read from disk" branch, which used to call
