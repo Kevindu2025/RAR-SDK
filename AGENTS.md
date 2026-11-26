@@ -188,21 +188,31 @@ Individual programs in `rarsdk\bin\`:
   the file (cap 32 MB) and advertises it in `compInfo` bits 10..13, so matches
   can use the same range WinRAR would. One dict-sized chunk is tokenized in one
   pass (chunk boundaries no longer reset the matcher) and the output is split
-  into 128 KB Huffman blocks at token boundaries. Matches are chosen by
-  estimated gain (`len * litbits - cost`) rather than longest-match, and the
-  four cached distances plus `LastLength` are used as rep tokens (258+k / 257).
-  m3/m4 also try both the E8/E9 filter and the stride delta filter as complete
-  alternative parses and keep the smallest, so filters can never make output
-  bigger. Debug knobs (must be set in the environment **before** the process
-  starts; `getenv` cannot see runtime changes made by the test driver):
-  `P50_NOFILTER`, `P50_NODELTA`, `P50_NOLAZY`, `P50_NOREP`, `P50_LAZY_MARGIN`,
-  `P50_LAZY_MAXLEN`, `P50_TRIES`, `P50_BLOCK`.
-  Measured against `Rar.exe` (`bench_ratio.py`): m1 −8.5%, m2 −3.4%,
-  m3 +3.3%, m4 +3.0% on the small-file corpus; a 20 MB PE is +3%, a 20 MB
-  repetitive text +8% at m3. The remaining gap is the match finder: a hash
-  chain only visits `tries` candidates (96/512), and raising m3 to 512 tries
-  turns +8.2% into +4.3% but takes 40 s, while WinRAR needs 0.3 s. A binary-tree
-  matcher plus a two-pass optimal parse is the known next step.
+  into 128 KB Huffman blocks at token boundaries. The matcher is a **binary
+  search tree in LZMA's BT4 shape** (`p50_bt_walk`, 1M hash buckets, 8-byte
+  prefix compares, identical prefixes collapse by adopting the node's
+  subtrees), so `tries` bounds tree nodes visited, not a hash chain; 512 is
+  already past the point where deeper search changes the output. Matches are
+  chosen by estimated gain (`len * litbits - cost`) rather than longest-match,
+  and the four cached distances plus `LastLength` are used as rep tokens
+  (258+k / 257). m2/m3/m4 try both the E8/E9 filter and the stride delta
+  filter as complete alternative parses and keep the smallest, so filters can
+  never make output bigger. Debug knobs (must be set in the environment
+  **before** the process starts; `getenv` cannot see runtime changes made by
+  the test driver): `P50_NOFILTER`, `P50_NODELTA`, `P50_NOLAZY`, `P50_NOREP`,
+  `P50_LAZY_MARGIN`, `P50_LAZY_MAXLEN`, `P50_TRIES`, `P50_BLOCK`.
+  Measured against `Rar.exe` (`bench_ratio.py`): m1 −9.8%, m2 −4.8%,
+  m3 +2.9%, m4 +2.9% on the small-file corpus; 20 MB text −10.4% / −1.4% /
+  +0.7% / +2.7%, 20 MB PE −11.9% / −3.2% / +0.2% / +0.5%. The remaining gap is
+  now the parser, not the finder: m4 no longer beats m3, while WinRAR's m4 is
+  another 2% below its m3. Speed is still 1–2 orders of magnitude off (20 MB
+  text m4 ≈15 s vs 0.3 s) because every position walks the tree and nothing is
+  threaded. A two-pass price model (real Huffman lengths from a first parse)
+  is implemented behind `P50_REFINE`/`P50_LITENT`/`P50_NOSLOT` but **off**:
+  slot-only prices gained 0.19% on text and lost 0.10% on PE, and pricing
+  literals at their measured code length (higher than entropy) was much worse
+  (+0.7% / +0.4%). The next step is an optimal parse with adaptive per-block
+  prices, not better static prices.
 - **RAR4 PPMd is a separate research-only writer, never in the DLL.** RAR5 has
   no PPMd (that is RAR3/RAR4, method `0x35`, unpack version 29), so
   `_rev/pack4/` implements its own RAR4 container + PPMd encoder. It is
