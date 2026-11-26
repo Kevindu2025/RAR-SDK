@@ -195,24 +195,35 @@ Individual programs in `rarsdk\bin\`:
   already past the point where deeper search changes the output. Matches are
   chosen by estimated gain (`len * litbits - cost`) rather than longest-match,
   and the four cached distances plus `LastLength` are used as rep tokens
-  (258+k / 257). m2/m3/m4 try both the E8/E9 filter and the stride delta
-  filter as complete alternative parses and keep the smallest, so filters can
-  never make output bigger. Debug knobs (must be set in the environment
-  **before** the process starts; `getenv` cannot see runtime changes made by
-  the test driver): `P50_NOFILTER`, `P50_NODELTA`, `P50_NOLAZY`, `P50_NOREP`,
-  `P50_LAZY_MARGIN`, `P50_LAZY_MAXLEN`, `P50_TRIES`, `P50_BLOCK`.
-  Measured against `Rar.exe` (`bench_ratio.py`): m1 −9.8%, m2 −4.8%,
-  m3 +2.9%, m4 +2.9% on the small-file corpus; 20 MB text −10.4% / −1.4% /
-  +0.7% / +2.7%, 20 MB PE −11.9% / −3.2% / +0.2% / +0.5%. The remaining gap is
-  now the parser, not the finder: m4 no longer beats m3, while WinRAR's m4 is
-  another 2% below its m3. Speed is still 1–2 orders of magnitude off (20 MB
-  text m4 ≈15 s vs 0.3 s) because every position walks the tree and nothing is
-  threaded. A two-pass price model (real Huffman lengths from a first parse)
-  is implemented behind `P50_REFINE`/`P50_LITENT`/`P50_NOSLOT` but **off**:
+  (258+k / 257). m1–m3 are greedy + lazy; **m4 is a price-driven bounded DP**
+  (`p50_dp_parse`) over 64 KB windows: each position carries cumulative bits
+  and the decoder state (four cached distances + last length) of its best
+  path, and relaxes literals, the four rep distances and matches at the
+  best-gain and longest lengths (3..16, the last 8 and powers of two). A token
+  may cross the window end, so the boundary is always a token boundary and the
+  state is carried into the next window. m2/m3/m4 try both the E8/E9 filter
+  and the stride delta filter as complete alternative parses and keep the
+  smallest, so filters can never make output bigger. Debug knobs (must be set
+  in the environment **before** the process starts; `getenv` cannot see
+  runtime changes made by the test driver): `P50_NOFILTER`, `P50_NODELTA`,
+  `P50_NOLAZY`, `P50_NOREP`, `P50_LAZY_MARGIN`, `P50_LAZY_MAXLEN`,
+  `P50_TRIES`, `P50_BLOCK`, `P50_OPT`, `P50_NOOPT`.
+  Measured against `Rar.exe` (`bench_ratio.py` / `bench_one.py`, release
+  build): m1 −9.9%, m2 −4.7%, m3 +2.6%, m4 +0.3% on the small-file corpus;
+  20 MB text −10.4% / −1.4% / +0.7% / **−1.3%**, 20 MB PE −11.9% / −3.2% /
+  +0.2% / **−2.8%**. The DP closed the parser gap: m4 used to be 2–4% behind
+  `Rar.exe` and is now ahead on both large corpora (m4 is 3.9% smaller than
+  m3 on text, 3.3% on PE), while m3 (greedy) is still slightly behind. Speed
+  is now the problem — 20 MB text m4 ≈50 s vs 0.3 s, because every position
+  walks the tree, does ~50 relaxations and the plain/E8E9/delta candidates
+  each parse the whole chunk. A two-pass price model (real Huffman lengths
+  from a first parse) is implemented behind
+  `P50_REFINE`/`P50_LITENT`/`P50_NOSLOT` but **off**:
   slot-only prices gained 0.19% on text and lost 0.10% on PE, and pricing
-  literals at their measured code length (higher than entropy) was much worse
-  (+0.7% / +0.4%). The next step is an optimal parse with adaptive per-block
-  prices, not better static prices.
+  literals at their measured code length was much worse (+0.7% / +0.4%).
+  Next steps: parallelize the three candidate parses, widen the DP candidate
+  set (more distances/lengths or a larger window), then adaptive per-block
+  prices.
 - **RAR4 PPMd is a separate research-only writer, never in the DLL.** RAR5 has
   no PPMd (that is RAR3/RAR4, method `0x35`, unpack version 29), so
   `_rev/pack4/` implements its own RAR4 container + PPMd encoder. It is
@@ -244,4 +255,6 @@ Individual programs in `rarsdk\bin\`:
 - C++17, MSVC, `/utf-8`, `/W3`, `/EHsc`. Names: `snake_case` functions/vars, `PascalCase` structs.
 - The SDK's public surface is a **C ABI with `__stdcall`** (`RARCALL`) — keep new exports `__stdcall`.
 - Chinese is used throughout the source comments and `_rev/REPORT.md`; English in `rarsdk/README.md` and `rarsdk.h`.
-- The repo has no git. Don't assume a clean tree or any VCS workflow.
+- The repo is a git repository with the `main` / `research` split described at
+  the top. Don't assume a clean tree: `git status` first, and remember that
+  switching branches adds/removes the WinRAR binaries and `_rev/`.

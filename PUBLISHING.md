@@ -69,3 +69,20 @@ build_rarsdk.bat
 If `Rar.exe` is not available, the SDK's own round-trip tests still run —
 but they do not prove interoperability, so a release should not be tagged
 until the official checks pass.
+
+## Building the release package
+
+On `main`, after the release builds:
+
+```powershell
+rarsdk\build_rarsdk_release.bat
+learnarc\build_learnarc.bat
+powershell -File rarsdk\tools\make_dist.ps1 -Version 1.0.0
+```
+
+This writes `dist\rarsdk-1.0.0-win64.zip` containing `bin\rarsdk.dll`,
+`bin\learnarc.exe`, `lib\rarsdk.lib`, the headers, `rarsdk/README.md` and the
+UnRAR license. The script refuses to run when `_rev\pack5\rar5pack.cpp`
+exists, so a DLL built with the research-only RAR5 encoder can never be
+shipped by accident.
+

@@ -54,6 +54,9 @@
 /learnarc/test/files/
 /learnarc/test/out/
 
+# --- Release packages (built, never committed) -----------------------------
+/dist/
+
 # --- Test scratch produced by the test harnesses ----------------------------
 /rarsdk/*.rar
 /rarsdk/*.la
