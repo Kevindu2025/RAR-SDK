@@ -54,6 +54,12 @@
 /learnarc/test/files/
 /learnarc/test/out/
 
+# --- Managed build outputs -------------------------------------------------
+/rarsdk/csharp/bin/
+/rarsdk/csharp/obj/
+/rarsdk/csharp/samples/*/bin/
+/rarsdk/csharp/samples/*/obj/
+
 # --- Release packages (built, never committed) -----------------------------
 /dist/
 

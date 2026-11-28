@@ -46,8 +46,8 @@ extern "C" {
 /* ===================================================================== */
 
 #define RARSDK_VERSION_MAJOR 1
-#define RARSDK_VERSION_MINOR 0
-#define RARSDK_VERSION       0x00010000
+#define RARSDK_VERSION_MINOR 1
+#define RARSDK_VERSION       0x00010001
 
 /* Error codes (negative = failure) */
 #define RARSDK_OK              0
@@ -87,6 +87,8 @@ extern "C" {
 #include "unrar_dll_iface.h"        /* RARHeaderDataEx, RAROpenArchiveDataEx, ... */
 
 RARAPI int    RARCALL rarsdk_GetDllVersion(void);
+/* Human-readable text for a RARSDK_E_* / RARSDK_OK code. Static storage. */
+RARAPI const char* RARCALL rarsdk_ErrorString(int code);
 RARAPI void*  RARCALL rarsdk_OpenArchiveEx(struct RAROpenArchiveDataEx *data);
 RARAPI int    RARCALL rarsdk_CloseArchive(void *hArc);
 RARAPI int    RARCALL rarsdk_ReadHeaderEx(void *hArc, struct RARHeaderDataEx *hd);
@@ -110,6 +112,21 @@ RARAPI int    RARCALL rarsdk_IsArchive(const wchar_t *arcName,
 
 /* Recovery record test/repair (uses UnRAR RS16 decoder) */
 RARAPI int    RARCALL rarsdk_RecoverArchive(const wchar_t *arcName);  /* rc >0: blocks recovered */
+
+/* Entry listing without touching the filesystem. cb is invoked once per
+   entry; return non-zero from it to stop early (still returns RARSDK_OK).
+   flags: 1 = directory, 2 = encrypted, 4 = split before, 8 = split after,
+          16 = solid. name is UTF-16. */
+typedef int (RARCALL *rarsdk_entry_callback)(void *user,
+                                             const wchar_t *name,
+                                             unsigned long long unpackedSize,
+                                             unsigned long long packedSize,
+                                             unsigned int flags,
+                                             unsigned int crc32,
+                                             unsigned int method);
+RARAPI int    RARCALL rarsdk_ListArchive(const wchar_t *arcName,
+                                         const wchar_t *password,
+                                         rarsdk_entry_callback cb, void *user);
 
 /* ===================================================================== */
 /*  Part 2: Archive creation (RAR5, clean-room writer)                   */
@@ -145,6 +162,10 @@ struct rarsdk_create_params {
     unsigned int  kdfLg2;           /* 0 => default(15), max 24 */
     size_t        rrPercent;        /* 0 = no recovery record; 1..100 */
                                      /* RR created as 'RR' service block */
+    unsigned int  rrND;              /* 0 = auto layout; >0 = minimum GF(2^16)
+                                        data-shard count (grows so a record's
+                                        subdata stays under 1 MiB) */
+    unsigned int  rrNR;              /* recovery shard count (0 => rrND/4) */
 };
 
 RARAPI RARSDK_WRITER* RARCALL rarsdk_CreateOpen(const struct rarsdk_create_params *p);

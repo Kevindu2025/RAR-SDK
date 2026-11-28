@@ -687,9 +687,13 @@ static void test_part1_2_rar5(void)
         }
     }
 
-    /* RecoverArchive (RS decode path) */
+    /* RecoverArchive (RR validation: record CRC64 chain + shard CRC table) */
     {
-        /* Copy archive and flip one byte in the data area */
+        /* intact archive -> RR present and valid */
+        int v = rarsdk_RecoverArchive(L"sdkrr.rar");
+        fprintf(stdout, "  RecoverArchive(intact) returned %d (expect 1)\n", v);
+        EXPECT(v == 1);
+        /* Copy archive and flip one byte in the data area -> detected */
         unsigned char *buf; size_t bufsz;
         EXPECT(read_file_w(L"sdkrr.rar", &buf, &bufsz) == 0);
         if (buf && bufsz > 200) {
@@ -697,8 +701,9 @@ static void test_part1_2_rar5(void)
             write_file_w(L"sdkrrc.rar", buf, bufsz);
             free(buf);
             int n = rarsdk_RecoverArchive(L"sdkrrc.rar");
-            fprintf(stdout, "  RecoverArchive returned %d blocks (>= 0 means ran)\n", n);
-            EXPECT(n >= 0);
+            fprintf(stdout, "  RecoverArchive(damaged) returned %d (expect %d)\n",
+                    n, RARSDK_E_FORMAT);
+            EXPECT(n == RARSDK_E_FORMAT);
         }
     }
 

@@ -85,12 +85,16 @@ RARAPI void RARCALL rarsdk_RS16UpdateECC(RARSDK_RS16 *rs, unsigned dataNum,
   if (eccNum >= count) return;
   if (dataNum == 0) memset(ecc, 0, blockSize);
 
-  if (eccNum == 0) {
-    if (rs->dataLogSize != blockSize) {
-      free(rs->dataLog);
-      rs->dataLog = (unsigned*)malloc(blockSize * sizeof(unsigned));
-      rs->dataLogSize = blockSize;
-    }
+  /* Rebuild the per-byte GF log table whenever the block size changes,
+     regardless of eccNum. The old `eccNum == 0` condition left dataLog sized
+     for the last data shard processed, so a later ECC shard with a larger
+     block read past the end (AV in the multi-shard RR path). */
+  if (rs->dataLogSize != blockSize) {
+    free(rs->dataLog);
+    rs->dataLog = (unsigned*)malloc(blockSize * sizeof(unsigned));
+    rs->dataLogSize = blockSize;
+  }
+  if (rs->dataLog && rs->dataLogSize == blockSize) {
     for (size_t i = 0; i < blockSize; i += 2) {
       unsigned d = data[i] + data[i+1]*256;
       rs->dataLog[i] = gfLog[d];

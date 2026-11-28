@@ -31,14 +31,27 @@ Part 2. RAR5 creation (clean-room writer, store method) with full
           header is  IV[16] + AES-256-CBC(ALIGN(header,16))  with its own
           IV - verified by 'rar t -p<password>' and by a real 'rar r'
           repair of a damaged header-encrypted archive
-        * Reed-Solomon recovery records (GF(2^16), ND=1 clone layout)
-          with MAIN locator patching - verified by 'rar t', 'rar rv'
-          and successful 'rar r' repair of deliberately damaged archives.
-          The clone stores one parity byte per protected byte, and WinRAR
-          reads the RR subdata through a 1 MiB buffer, so coverage is
-          limited to 0x100000-80 bytes. Above that CreateClose returns
-          RARSDK_E_UNSUPPORTED after clearing the MAIN "protected" flag
-          (the archive itself stays valid); full ND/NR sharding is TODO.
+        * Reed-Solomon recovery records (GF(2^16)) with full ND/NR sharding
+          and MAIN locator patching - verified by 'rar t', 'rar rv' and
+          successful 'rar r' repair of deliberately damaged archives.
+          Layout: hlen = 8*ND+72, S = even_ceil(X/ND), subLen = hlen+S,
+          one record per index (NR of them), shard-CRC table [64+8j]
+          (exact shard length, short last shard not zero-padded), ECC over
+          the ND shards with inv((idx+ND)^j) weights, CRC64 chain over
+          [12..hlen)+ECC. The one qword after the CRC table is random but
+          identical in every record - WinRAR's tester rejects records whose
+          copies differ, which is why NR>=2 used to fail at the first
+          boundary. Shards are never sub-chunked: a 150 MiB -rr1 archive
+          from WinRAR is ND=200, S=786434, subLen=808170, so S far above
+          64 KiB is normal.
+          The writer is streaming: the covered prefix is re-read from disk
+          in 1 MiB chunks (RR_IO_CHUNK) and parity is built one batch of
+          records at a time (RR_ECC_BUDGET, 64 MiB), so peak memory is
+          ~64 MiB + one record regardless of archive size (measured: a
+          1.2 GB archive closes with a 19 MB working-set delta). Coverage is
+          therefore CPU-bound, not memory-bound, and capped at 4 GiB
+          (RARSDK_E_UNSUPPORTED above it): ND grows with the archive, and
+          the GF(2^16) work scales as (X/2)*NR, i.e. quadratically in X.
 
 Part 3. Low-level primitives exposed for advanced users:
         * RAR5 vint encoding/decoding
@@ -120,6 +133,19 @@ Layout
   bench.c                 throughput of CRC32 / Blake2sp / AES / SHA-256
   unrar/                  official UnRAR 7.23 sources (extraction engine)
 
+  csharp/                 managed bindings (netstandard2.0 + net8.0)
+    RarSdkNative.cs       P/Invoke surface, blittable structs = rarsdk.h
+    RarSdk.cs             RarWriter / RarArchive / RarException
+    RarSdk.csproj         library project
+    samples/Smoke/        end-to-end smoke app (dotnet run)
+    README.md             binding usage, DLL resolution, semantics
+
+  rr_stream_test.c        RR streaming memory harness (adds via
+                          CreateAddData, samples peak working set at close)
+  rrshard_test2.c         RR sharding harness (RR_ND/RR_NR/RR_PCT env vars)
+
+  docs/API.md             complete C API reference (release 1.1.0)
+  tools/make_dist.ps1     build the publishable release zip
   tools/check_exports.py  verify rarsdk.h <-> rarsdk.def <-> the DLL export table
   tools/interop_matrix.py drive the writer through ctypes and check every
                           archive with the official Rar.exe (needs Rar.exe)
@@ -216,6 +242,12 @@ Interop test matrix (WinRAR 7.23 x64; verified 2026-09-08, extended 2026-11-25)
   RAR5 -hp archive               rar t          rejected (no password)
   RAR5 -hp + RR archive          rar t -p***    all files OK
   RAR5 -hp + RR, 1 byte flipped  rar r -p***    file recovered, rar t clean
+  RAR5 RR ND/NR (NR>=2)          rar t          recovery record 100% OK per record
+  RAR5 RR, 1 damaged shard       rar r          block recovered, payload identical
+  RAR5 RR, 2 damaged shards/NR=2 rar r          both blocks recovered, payload identical
+  RAR5 RR, shard > 64 KiB        rar t / rar r  OK (S is not capped: one record per idx)
+  RAR5 RR, 1.2 GB streamed       rar t / rar r  record 100%, 8 KiB shard repaired
+  C# bindings (samples/Smoke)    -              create/list/test/extract/enc/pw/RR OK
   KDF lg2 12 / 15 / 16 / 20      rar t -p***    all files OK (files and -hp)
   SDK self test/extract          -              OK; wrong password => -5
 

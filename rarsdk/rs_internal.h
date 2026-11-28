@@ -138,6 +138,7 @@ struct RARSDK_WRITER {
   char *passwordUtf8;   /* UTF-8 form */
   unsigned kdfLg2;
   size_t rrPercent;
+  unsigned rrND, rrNR;   /* >0: WinRAR-style GF(2^16) sharded RR */
 
   /* Header encryption state (HEAD_CRYPT written once) */
   int headerEncrypted;

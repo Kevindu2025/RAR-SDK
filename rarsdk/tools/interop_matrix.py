@@ -46,7 +46,9 @@ class CreateParams(ctypes.Structure):
                 ('flags', ctypes.c_uint),
                 ('password', ctypes.c_wchar_p),
                 ('kdfLg2', ctypes.c_uint),
-                ('rrPercent', ctypes.c_size_t)]
+                ('rrPercent', ctypes.c_size_t),
+                ('rrND', ctypes.c_uint),
+                ('rrNR', ctypes.c_uint)]
 
 
 class AddParams(ctypes.Structure):

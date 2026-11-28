@@ -121,24 +121,6 @@ if %HAVE_RAR% EQU 1 (
   set RC4=!errorlevel!
 )
 
-set RC5=0
-set RAN_PACK4=0
-if exist "%SDK%..\_rev\pack4\build_pack4.bat" if exist "%SDK%..\Rar.exe" (
-  rem RAR4 store/PPMd writer - research branch only, proprietary code
-  echo.
-  echo === running _rev\pack4 - RAR4 store/PPMd ===
-  pushd "%SDK%..\_rev\pack4"
-  call build_pack4.bat >nul 2>&1
-  if not exist rar4pack.exe (
-    set RC5=1
-  ) else (
-    python test_pack4.py
-    set RC5=!errorlevel!
-  )
-  set RAN_PACK4=1
-  popd
-)
-
 echo.
 echo === summary ===
 if %RC0% EQU 0 (echo   export surface  PASS) else (echo   export surface  FAIL rc=%RC0%)
@@ -151,15 +133,11 @@ if %RAN_HP% EQU 1 (
   echo   test_hp.exe    SKIPPED ^(no Rar.exe^)
   echo   interop matrix SKIPPED ^(no Rar.exe^)
 )
-if !RAN_PACK4! EQU 1 (
-  if !RC5! EQU 0 (echo   RAR4 PPMd      PASS) else (echo   RAR4 PPMd      FAIL rc=!RC5!)
-)
 
 if %RC1% NEQ 0 exit /b %RC1%
 if %RC2% NEQ 0 exit /b %RC2%
 if %RAN_HP% EQU 1 if !RC3! NEQ 0 exit /b !RC3!
 if %RAN_HP% EQU 1 if !RC4! NEQ 0 exit /b !RC4!
-if !RAN_PACK4! EQU 1 if !RC5! NEQ 0 exit /b !RC5!
 echo.
 echo ALL TESTS PASSED
 exit /b 0

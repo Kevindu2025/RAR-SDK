@@ -96,11 +96,15 @@ static uint64_t crc64_upd(uint64_t crc, const unsigned char *p, size_t n)
   return crc;
 }
 
-/* Write a complete block: CRC | vint hdrSize | content | data */
-static void write_block(RARSDK_WRITER *w, unsigned htype, unsigned hflags,
-                        const unsigned char *body, size_t bodySize,
-                        const unsigned char *extra, size_t extraSize,
-                        const unsigned char *data, size_t dataSize)
+/* Write a block: CRC | vint hdrSize | content | data.
+   emitData == 0 writes the header only and leaves the data area to the caller,
+   which is what lets the recovery record be streamed record by record instead
+   of being assembled in RAM. */
+static void write_block_core(RARSDK_WRITER *w, unsigned htype, unsigned hflags,
+                             const unsigned char *body, size_t bodySize,
+                             const unsigned char *extra, size_t extraSize,
+                             size_t dataSize, const unsigned char *data,
+                             int emitData)
 {
   Buf blk, hdr;
   buf_init(&blk); buf_init(&hdr);
@@ -167,10 +171,29 @@ static void write_block(RARSDK_WRITER *w, unsigned htype, unsigned hflags,
   }
 
   fwrite(hdr.data, 1, hdr.size, w->f);
-  if (data && dataSize)
+  if (emitData && data && dataSize)
     fwrite(data, 1, dataSize, w->f);
 
   buf_free(&hdr); buf_free(&blk);
+}
+
+static void write_block(RARSDK_WRITER *w, unsigned htype, unsigned hflags,
+                        const unsigned char *body, size_t bodySize,
+                        const unsigned char *extra, size_t extraSize,
+                        const unsigned char *data, size_t dataSize)
+{
+  write_block_core(w, htype, hflags, body, bodySize, extra, extraSize,
+                   dataSize, data, 1);
+}
+
+/* Header only; the caller writes exactly dataSize bytes afterwards. */
+static void write_block_decl(RARSDK_WRITER *w, unsigned htype, unsigned hflags,
+                             const unsigned char *body, size_t bodySize,
+                             const unsigned char *extra, size_t extraSize,
+                             size_t dataSize)
+{
+  write_block_core(w, htype, hflags, body, bodySize, extra, extraSize,
+                   dataSize, NULL, 0);
 }
 
 /* 5-byte padded vint (WinRAR locator style) */
@@ -203,6 +226,7 @@ RARAPI RARSDK_WRITER* RARCALL rarsdk_CreateOpen(const struct rarsdk_create_param
 
   w->flags = p->flags;
   w->rrPercent = p->rrPercent > 100 ? 100 : p->rrPercent;
+  w->rrND = p->rrND; w->rrNR = p->rrNR;
   w->kdfLg2 = p->kdfLg2 ? p->kdfLg2 : RARSDK_KDF_LG2_DEFAULT;
   if (w->kdfLg2 > RARSDK_KDF_LG2_MAX) { fclose(w->f); free(w); return NULL; }
 
@@ -335,7 +359,9 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
                      const unsigned char *inData, size_t inSize)
 {
   if (!w || !ap) return RARSDK_E_PARAM;
-  if (ap->method != RARSDK_MSTORE) return RARSDK_E_UNSUPPORTED;
+  unsigned method = ap->method;
+  /* 5 (PPMd) and anything above are not implemented by this writer. */
+  if (method != RARSDK_MSTORE) return RARSDK_E_UNSUPPORTED;
 
   char *nameUtf8 = NULL;
   const wchar_t *nm = ap->arcName ? ap->arcName : ap->srcName;
@@ -375,6 +401,16 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
   rarsdk_Blake2sp(data ? data : (const unsigned char*)"", dataSize, blake);
   unsigned crc = rarsdk_CRC32(0xffffffff, data, dataSize) ^ 0xffffffff;
 
+  /* Compress first, encrypt second. Encrypting the source bytes and then
+     trying to compress would only ever see ciphertext. */
+  unsigned char *compBuf = NULL;
+  size_t compSize = 0;
+  unsigned compDict = 0;
+  /* Directories carry no payload, so they are always stored. */
+  if (ap->isDir) method = RARSDK_MSTORE;
+  const unsigned char *payload = compBuf ? compBuf : data;
+  size_t payloadSize = compBuf ? compSize : dataSize;
+
   /* WinRAR encrypts empty files too: it still writes the CRYPT extra (salt,
      IV, PswCheck) and pads the data area to one AES block. Skipping empty
      entries here made an "encrypted" archive fully readable - and testable -
@@ -389,11 +425,11 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
     rs_rand_bytes(initV, 16);
     unsigned char key[32], hashKey[32];
     rarsdk_Rar5KDF(w->passwordUtf8, salt, w->kdfLg2, key, hashKey, pswCheck);
-    size_t packedSize = (dataSize + 15) & ~(size_t)15;  /* AES block pad */
+    size_t packedSize = (payloadSize + 15) & ~(size_t)15;  /* AES block pad */
     if (packedSize == 0) packedSize = 16;   /* empty payload: one zero block */
     packed = (unsigned char*)calloc(1, packedSize ? packedSize : 1);
-    if (!packed) { free(fileBuf); free(nameUtf8); return RARSDK_E_NOMEM; }
-    if (dataSize) memcpy(packed, data, dataSize);
+    if (!packed) { free(compBuf); free(fileBuf); free(nameUtf8); return RARSDK_E_NOMEM; }
+    if (payloadSize) memcpy(packed, payload, payloadSize);
     rs_aes_init(&fa, 0 /*encrypt*/, key, 256, initV);
     faPtr = &fa;
     rarsdk_AESProcess(faPtr, packed, packedSize);
@@ -410,10 +446,10 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
     }
     memset(key, 0, 32); memset(hashKey, 0, 32);
   }
-  size_t storedDataSize = encrypt ? ((dataSize + 15) & ~(size_t)15) : dataSize;
+  size_t storedDataSize = encrypt ? ((payloadSize + 15) & ~(size_t)15) : payloadSize;
   if (encrypt && storedDataSize == 0) storedDataSize = 16;
 
-  const unsigned char *storeData = (encrypt && packed) ? packed : data;
+  const unsigned char *storeData = (encrypt && packed) ? packed : payload;
 
   Buf body; buf_init(&body);
   unsigned fileFlags = 0;
@@ -431,7 +467,8 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
   }
   if (fileFlags & FHFL_CRC32) put32b(&body, crc);
 
-  unsigned compInfo = 0;   /* method 0 (store), version 0, dict 128KB */
+  /* compInfo: version 0 (RAR5), method, dictionary size code (0x20000 << n). */
+  unsigned compInfo = ((method & 7u) << 7) | ((compDict & 0xfu) << 10);
   rs_putv(&body, compInfo);
   rs_putv(&body, HOST5_WINDOWS);
   rs_putv(&body, strlen(nameUtf8));
@@ -457,7 +494,7 @@ static int add_entry(RARSDK_WRITER *w, const struct rarsdk_add_params *ap,
               storeData, storedDataSize);
 
   buf_free(&body); buf_free(&extra);
-  free(nameUtf8); free(fileBuf); free(packed);
+  free(nameUtf8); free(fileBuf); free(packed); free(compBuf);
   return RARSDK_OK;
 }
 
@@ -546,6 +583,301 @@ static void main_clear_arcflags(RARSDK_WRITER *w, unsigned bits)
   _fseeki64(w->f, 0, SEEK_END);
 }
 
+/* Patch the MAIN RR locator (5-byte padded vint) before the covered bytes are
+   read, so the parity covers the final header bytes. Returns nothing: the file
+   handle is left at EOF. */
+static void patch_rr_locator(RARSDK_WRITER *w, unsigned long long rrOff)
+{
+  if (!w->mainHdr.data || w->mainHdrPlain <= 6) return;
+  unsigned long long rrRel = rrOff - w->mainStart;
+  unsigned char *reg = w->mainHdr.data;
+  size_t region = w->mainHdrPlain;
+  int patched = 0;
+
+  for (size_t i = 0; i + 5 < region; i++) {
+    if (reg[i] == 0x02 && reg[i+1] == 0x80 && reg[i+2] == 0x80 &&
+        reg[i+3] == 0x80 && reg[i+4] == 0x80 && reg[i+5] == 0x00) {
+      reg[i+1] = (unsigned char)((rrRel      ) & 0x7f) | 0x80;
+      reg[i+2] = (unsigned char)((rrRel >> 7 ) & 0x7f) | 0x80;
+      reg[i+3] = (unsigned char)((rrRel >> 14) & 0x7f) | 0x80;
+      reg[i+4] = (unsigned char)((rrRel >> 21) & 0x7f) | 0x80;
+      reg[i+5] = (unsigned char)((rrRel >> 28) & 0x7f);
+      unsigned long long hsize = 0; unsigned shift = 0; size_t vi = 4;
+      for (;;) {
+        unsigned char c = reg[vi++];
+        hsize |= (unsigned long long)(c & 0x7f) << shift;
+        shift += 7;
+        if (!(c & 0x80)) break;
+      }
+      unsigned newCrc = rarsdk_CRC32(0xffffffff, reg + 4,
+                                     (size_t)(vi - 4 + hsize)) ^ 0xffffffff;
+      reg[0] = (unsigned char)newCrc; reg[1] = (unsigned char)(newCrc>>8);
+      reg[2] = (unsigned char)(newCrc>>16); reg[3] = (unsigned char)(newCrc>>24);
+      patched = 1;
+      break;
+    }
+  }
+
+  if (patched) {
+    size_t writeLen = region;
+    if (w->headerEncrypted && w->mainHdr.size >= region) {
+      writeLen = (region + 15) & ~(size_t)15;
+      RARSDK_AES aes;
+      rs_aes_init(&aes, 0 /*encrypt*/, w->hdrKey, 256, w->mainHdrIV);
+      rs_aes_cbc(&aes, w->mainHdr.data, writeLen);
+      memset(&aes, 0, sizeof aes);
+    }
+    fflush(w->f);
+    _fseeki64(w->f, (long long)w->mainHdrOff, SEEK_SET);
+    fwrite(w->mainHdr.data, 1, writeLen, w->f);
+    fflush(w->f);
+  }
+  fflush(w->f);
+  _fseeki64(w->f, 0, SEEK_END);
+}
+
+/* One RS16 shard byte range: shard j covers [j*S, j*S + len), clipped to X.
+   The final shard is short; the caller rounds it up to an even length for the
+   GF(2^16) pass (cov is zero-filled past X, so this only adds zeros). */
+static size_t rr_shard_len(unsigned long long X, size_t S, unsigned j)
+{
+  unsigned long long lo = (unsigned long long)j * S;
+  if (lo >= X) return 0;
+  unsigned long long hi = lo + S;
+  if (hi > X) hi = X;
+  return (size_t)(hi - lo);
+}
+
+/* Streaming limits. RR_IO_CHUNK is even so a chunk boundary never splits a
+   GF(2^16) symbol; RR_ECC_BUDGET bounds the parity held in RAM (records are
+   processed in batches, one pass over the archive per batch). */
+#define RR_IO_CHUNK   (1u << 20)
+#define RR_ECC_BUDGET (64u << 20)
+
+static int rr_read_at(FILE *f, unsigned long long off, void *buf, size_t len)
+{
+  if (_fseeki64(f, (long long)off, SEEK_SET) != 0) return 0;
+  return fread(buf, 1, len, f) == len;
+}
+
+/* Assemble one record into sd: fixed subdata header, shard CRC table, the
+   shared tail qword, the ECC block, then the CRC64 chain over [12..hlen)+ECC. */
+static void rr_make_record(unsigned char *sd, size_t hlen, size_t S, size_t subLen,
+                           unsigned long long X, unsigned ND, unsigned NR, unsigned r,
+                           unsigned shortLen, const uint64_t *shardCrc,
+                           uint64_t tailRand, const unsigned char *ecc)
+{
+  unsigned f16 = (unsigned)hlen;
+  unsigned s32 = (unsigned)S, sub32 = (unsigned)subLen;
+  unsigned long long o64 = 0;               /* single segment, no sub-offset */
+  memcpy(sd + 16, &f16, 4);
+  sd[20] = 1; sd[21] = 1;
+  memcpy(sd + 22, &o64, 8);
+  memcpy(sd + 30, &shortLen, 4);
+  { unsigned x32 = (unsigned)X; memcpy(sd + 34, &x32, 4); }
+  memset(sd + 38, 0, 4);
+  memcpy(sd + 42, &s32, 4);
+  memset(sd + 46, 0, 4);
+  memcpy(sd + 50, &sub32, 4);
+  memset(sd + 54, 0, 4);
+  sd[58] = (unsigned char)(ND & 0xff); sd[59] = (unsigned char)(ND >> 8);
+  sd[60] = (unsigned char)(NR & 0xff); sd[61] = (unsigned char)(NR >> 8);
+  sd[62] = (unsigned char)(r & 0xff);  sd[63] = (unsigned char)(r >> 8);
+
+  for (unsigned j = 0; j < ND; j++) {
+    uint64_t sc = shardCrc[j];
+    memcpy(sd + 64 + 8 * j, &sc, 8);
+  }
+  memcpy(sd + 64 + 8 * (size_t)ND, &tailRand, 8);
+  memcpy(sd + hlen, ecc, S);
+
+  unsigned magic32 = 0x7D42527B;
+  memcpy(sd + 0, &magic32, 4);
+  memcpy(sd + 12, &sub32, 4);
+  uint64_t seed = crc64_upd(~(uint64_t)0, sd + 12, hlen - 12);
+  uint64_t cc = ~crc64_upd(seed, sd + hlen, S);
+  uint32_t lo = (uint32_t)cc, hi = (uint32_t)(cc >> 32);
+  memcpy(sd + 4, &lo, 4);
+  memcpy(sd + 8, &hi, 4);
+}
+
+/* WinRAR-style ND/NR sharded recovery record.
+   Field layout verified byte-for-byte against real -rr archives (including a
+   150 MiB one: ND=200, S=786434, subLen=808170 - a single record per index,
+   S is NOT capped at 64 KiB):
+     hlen   = 8*ND + 72
+     S      = even_ceil(X / ND)
+     subLen = hlen + S
+     [64+8j]    = crc64(0, shard j)   for j = 0..ND-1  (short last shard: exact
+                  length, NOT zero-padded)
+     [64+8*ND]  = extra qword, the SAME value in every record (WinRAR repeats
+                  it; the tester fails records whose copies differ)
+     ECC        = S bytes, RS16 over the ND data shards
+     [58]=ND, [60]=NR, [62]=idx, service extra value = 10
+   The MAIN locator must be patched first so parity covers the final header. */
+static int write_rr_shards(RARSDK_WRITER *w, unsigned long long rrStart,
+                           unsigned ND, unsigned NR)
+{
+  if (!ND || !NR || ND + NR > 65535) return RARSDK_E_PARAM;
+  unsigned long long X = rrStart;
+  if (!X) return RARSDK_E_PARAM;
+  /* Practical ceiling: ND grows with the archive, so both the shard
+     count and the GF(2^16) work grow quadratically. 4 GiB stays in
+     the range where a create takes minutes, not hours. */
+  if (X > 0x100000000ULL) return RARSDK_E_UNSUPPORTED;
+
+  /* Keep shards sane. Very small shards (WinRAR never produces them: it sizes
+     ND from the archive, so S stays >= ~1 KiB) make the short last shard a
+     nuisance for repair - with S=90 and a 11-byte last shard, 'rar r' flagged
+     both blocks and recovered nothing. Cap ND so S stays >= 512 bytes. */
+  if (X / ND < 512) {
+    unsigned long long ndMax = X / 512;
+    if (ndMax < 2) ndMax = 2;
+    if (ndMax < ND) ND = (unsigned)ndMax;
+  }
+
+  /* S must be even: the RS16 pass works on 16-bit symbols.
+     A record's subdata must also stay below 1 MiB: Rar.exe reads the RR
+     subdata through a 1 MiB buffer and reports anything larger as a damaged
+     record. WinRAR's own creator keeps S under that limit by growing ND
+     (150 MiB -> ND=200, S=786434, subLen=808170). Grow ND the same way
+     instead of failing; the caller's ND is a minimum. */
+  unsigned long long Sll = 0;
+  unsigned guard = 0;
+  for (;;) {
+    Sll = (X + ND - 1) / ND;
+    Sll += Sll & 1;
+    if (!Sll || Sll > 0x10000000ULL) return RARSDK_E_UNSUPPORTED;
+    size_t hlenTmp = 8u * (size_t)ND + 72;
+    if (Sll + hlenTmp <= 0x100000ULL) break;
+    if (++guard > 32 || ND >= 60000) return RARSDK_E_UNSUPPORTED;
+    unsigned long long maxS = 0x100000ULL - 72ULL - 8ULL * ND;
+    unsigned long long need = (X + maxS - 1) / maxS;
+    ND = (unsigned)(need > ND ? need : ND + 1);
+  }
+  size_t S = (size_t)Sll;
+  if ((unsigned long long)S * ND < X) return RARSDK_E_PARAM;
+  if (ND + NR > 65535) return RARSDK_E_PARAM;
+
+  patch_rr_locator(w, rrStart);
+
+  size_t hlen = 8u * (size_t)ND + 72, subLen = hlen + S;
+  size_t total = subLen * (size_t)NR;
+  unsigned shortLen = (unsigned)(X - (unsigned long long)(ND - 1) * S);
+
+  /* The trailing qword past the shard CRC table is random, but it is the SAME
+     value in every record (verified against WinRAR -rr archives: both records
+     carried 0x08337439122f8e84).  Tester rejects mismatching ones. */
+  uint64_t tailRand;
+  {
+    uint64_t m1 = (uint64_t)time(NULL) * 0x9E3779B97F4A7C15ULL
+                ^ (uint64_t)X * 0xBF58476D1CE4E5B9ULL
+                ^ (uint64_t)ND * 0x94D049BB133111EBULL
+                ^ (uint64_t)NR * 0x2545F4914F6CDD1DULL;
+    m1 ^= m1 >> 29; m1 *= 0xBF58476D1CE4E5B9ULL; m1 ^= m1 >> 32;
+    tailRand = m1 ? m1 : 1;
+  }
+
+  /* The covered prefix is read back from disk in fixed chunks, so the writer
+     never holds archive-sized buffers. Only the parity for one batch of
+     records is kept in RAM (RR_ECC_BUDGET). */
+  wchar_t tmpArc[1024];
+  wcsncpy(tmpArc, w->arcName, 1023); tmpArc[1023] = 0;
+  FILE *rf = _wfopen(tmpArc, L"rb");
+  if (!rf) return RARSDK_E_IO;
+
+  unsigned char *cbuf = (unsigned char*)malloc(RR_IO_CHUNK + 64);
+  uint64_t *shardCrc = (uint64_t*)malloc((size_t)ND * sizeof(uint64_t));
+  if (!cbuf || !shardCrc) {
+    free(cbuf); free(shardCrc); fclose(rf); return RARSDK_E_NOMEM;
+  }
+  memset(cbuf, 0, RR_IO_CHUNK + 64);
+  crc64_init();
+
+  /* Shard CRC64 table. It depends only on the data, so every record carries
+     the same ND qwords; compute it once. */
+  for (unsigned j = 0; j < ND; j++) {
+    size_t sl = rr_shard_len(X, S, j);
+    unsigned long long base = (unsigned long long)j * S;
+    uint64_t sc = 0;
+    size_t done = 0;
+    while (done < sl) {
+      size_t n = sl - done; if (n > RR_IO_CHUNK) n = RR_IO_CHUNK;
+      if (!rr_read_at(rf, base + done, cbuf, n)) {
+        free(cbuf); free(shardCrc); fclose(rf); return RARSDK_E_IO;
+      }
+      sc = crc64_upd(sc, cbuf, n);
+      done += n;
+    }
+    shardCrc[j] = sc;
+  }
+
+  /* Service header first: it declares the full data area, then each record is
+     appended as soon as its ECC batch is ready. */
+  Buf body; buf_init(&body);
+  rs_putv(&body, 0);                          /* fileFlags */
+  rs_putv(&body, (unsigned long long)total);  /* unpSize */
+  rs_putv(&body, 0);                          /* attr */
+  buf_add1(&body, 0x80); buf_add1(&body, 0x00); /* compInfo = 0 */
+  rs_putv(&body, 0);                          /* hostOS */
+  rs_putv(&body, 2);
+  buf_add1(&body, 'R'); buf_add1(&body, 'R');
+  Buf extra; buf_init(&extra);
+  rs_putv(&extra, 2);
+  rs_putv(&extra, FHEXTRA_SUBDATA);
+  buf_add1(&extra, 10);
+  write_block_decl(w, HEAD_SERVICE, HFL_EXTRA | HFL_DATA | HFL_SKIPIFUNKNOWN,
+                   body.data, body.size, extra.data, extra.size, total);
+  buf_free(&body); buf_free(&extra);
+
+  RARSDK_RS16 *rs = rarsdk_RS16Init(ND, NR, NULL);
+  if (!rs) { free(cbuf); free(shardCrc); fclose(rf); return RARSDK_E_NOMEM; }
+
+  size_t batch = RR_ECC_BUDGET / S;
+  if (batch < 1) batch = 1;
+  if (batch > NR) batch = NR;
+
+  unsigned char *eccBuf = (unsigned char*)malloc(batch * S);
+  unsigned char *sd = (unsigned char*)malloc(subLen);
+  if (!eccBuf || !sd) {
+    free(eccBuf); free(sd); rarsdk_RS16Free(rs);
+    free(cbuf); free(shardCrc); fclose(rf); return RARSDK_E_NOMEM;
+  }
+
+  int ok = 1;
+  for (unsigned r0 = 0; r0 < NR && ok; r0 += (unsigned)batch) {
+    unsigned bn = NR - r0; if (bn > batch) bn = (unsigned)batch;
+    memset(eccBuf, 0, (size_t)bn * S);
+
+    for (size_t o = 0; o < S && ok; o += RR_IO_CHUNK) {
+      size_t clen = S - o; if (clen > RR_IO_CHUNK) clen = RR_IO_CHUNK;
+      for (unsigned j = 0; j < ND; j++) {
+        size_t sl = (j + 1 == ND) ? (size_t)shortLen : S;
+        if (o >= sl) break;                    /* lengths decrease only at j = ND-1 */
+        size_t take = sl - o; if (take > clen) take = clen;
+        if (!rr_read_at(rf, (unsigned long long)j * S + o, cbuf, take)) { ok = 0; break; }
+        size_t piece = take;
+        if (piece & 1) cbuf[piece++] = 0;      /* GF(2^16): pad odd tail */
+        for (unsigned r = 0; r < bn; r++)
+          rarsdk_RS16UpdateECC(rs, j, r, cbuf, eccBuf + (size_t)r * S + o, piece);
+      }
+    }
+
+    for (unsigned r = 0; r < bn && ok; r++) {
+      rr_make_record(sd, hlen, S, subLen, X, ND, NR, r0 + r, shortLen,
+                     shardCrc, tailRand, eccBuf + (size_t)r * S);
+      if (fwrite(sd, 1, subLen, w->f) != subLen) ok = 0;
+    }
+  }
+
+  fclose(rf);
+  rarsdk_RS16Free(rs);
+  free(sd); free(eccBuf); free(shardCrc); free(cbuf);
+  if (!ok) return RARSDK_E_IO;
+  w->haveRR = 1;
+  return RARSDK_OK;
+}
+
 /* ---------------- close: RR + ENDARC ---------------- */
 
 RARAPI int RARCALL rarsdk_CreateClose(RARSDK_WRITER *w)
@@ -556,177 +888,31 @@ RARAPI int RARCALL rarsdk_CreateClose(RARSDK_WRITER *w)
   if (w->rrPercent) {
     /* covered = everything written so far (from offset 0 incl. signature) */
     unsigned long long rrStart = (unsigned long long)_ftelli64(w->f);
-    /* Rar.exe reads the RR subdata through a 1 MiB buffer (verified: a record
-       whose subdata is 0x100000 bytes round-trips, 0x100001 is reported as
-       "recovery record is damaged"). The N=1/M=1 clone needs one parity byte
-       per covered byte, so coverage above 0x100000-80 cannot be encoded this
-       way. Refuse loudly instead of writing a record that makes the whole
-       archive fail `rar t`. Proper ND/NR sharding is still TODO; see
-       AGENTS.md. */
-    if (rrStart + 80 > 0x100000ULL) {
-      ret = RARSDK_E_UNSUPPORTED;
-      /* Without a record the MAIN header must not advertise one, or `rar t`
-         fails the whole archive with "recovery record is damaged". */
-      main_clear_arcflags(w, MHFL_PROTECT);
+    unsigned ND, NR;
+    if (w->rrND) {
+      ND = w->rrND;
+      NR = w->rrNR ? w->rrNR : (ND / 4 ? ND / 4 : 1);
     } else {
-      long X = (long)rrStart;
-      /* The parity block must be exactly as long as the data block it shadows.
-         Rounding X up to an even size made the stored parity one byte longer
-         than the covered region whenever X was odd, and 'rar r' then rejected
-         the record ("cannot recover data") - which is exactly what happened for
-         encrypted files, whose packed size is AES-padded to a 16-byte multiple.
-         A clone record is N=1/M=1, so parity == data and the sizes must match
-         byte for byte. */
-      long Xpad = X;
-      long subLen = 80 + Xpad;
-
-      /* read covered data back from file (separate read-only handle:
-         MSVC streams opened with 'wb' reject fread) */
-      fflush(w->f);  /* make all written bytes visible to the reader */
-      unsigned char *cov = (unsigned char*)malloc(Xpad);
-      if (!cov) { ret = RARSDK_E_NOMEM; goto endarc; }
-      memset(cov, 0, Xpad);
-      {
-        wchar_t tmpArc[1024];
-        wcsncpy(tmpArc, w->arcName, 1023); tmpArc[1023] = 0;
-        FILE *rf = _wfopen(tmpArc, L"rb");
-        if (!rf) { free(cov); ret = RARSDK_E_IO; goto endarc; }
-        size_t got = fread(cov, 1, (size_t)X, rf);
-        fclose(rf);
-        if (got != (size_t)X) { free(cov); ret = RARSDK_E_IO; goto endarc; }
-      }
-
-      /* build subdata */
-      unsigned char *sd = (unsigned char*)calloc(1, subLen);
-      if (!sd) { free(cov); ret = RARSDK_E_NOMEM; goto endarc; }
-
-      /* ECC: ND=1 => exact copy (identity Cauchy), padded to even */
-      memcpy(sd + 80, cov, Xpad);
-
-      crc64_init();
-      /* fixed fields */
-      unsigned char *p;
-      p = sd + 16;
-      unsigned long long f50 = 0x50;
-      memcpy(p, &f50, 4);                          /* [16..20) u32 0x50 */
-      sd[20] = 1; sd[21] = 1;                       /* [20,21] */
-      memset(sd + 22, 0, 8);                        /* u64 0 */
-      memcpy(sd + 30, &X, 4);                       /* u32 X */
-      memcpy(sd + 34, &X, 4);                       /* u32 X */
-      memset(sd + 38, 0, 4);                       /* u32 0 */
-      memcpy(sd + 42, &Xpad, 4);                   /* u32 Xpad */
-      memset(sd + 46, 0, 4);                       /* u32 0 */
-      memcpy(sd + 50, &subLen, 4);                 /* u32 subLen */
-      memset(sd + 54, 0, 4);                       /* u32 0 */
-      sd[58] = 1; sd[59] = 0;                      /* ND */
-      sd[60] = 1; sd[61] = 0;                      /* NR */
-      sd[62] = 0; sd[63] = 0;                      /* idx */
-
-      /* mystery0 = crc64(0, covered padded? -> use X bytes like RAR) */
-      uint64_t m0 = crc64_upd(0, cov, Xpad);
-      memcpy(sd + 64, &m0, 8);
-
-      /* mystery1 random */
-      uint64_t m1 = (uint64_t)time(NULL) * 0x9E3779B97F4A7C15ULL
-                  ^ (uint64_t)(uintptr_t)sd * 0xBF58476D1CE4E5B9ULL;
-      m1 ^= m1 >> 29; m1 *= 0xBF58476D1CE4E5B9ULL; m1 ^= m1 >> 32;
-      memcpy(sd + 72, &m1, 8);
-
-      /* magic + subLen + CRC64 chain over [12..80) + ECC */
-      unsigned magic32 = 0x7D42527B;
-      memcpy(sd + 0, &magic32, 4);
-      memcpy(sd + 12, &subLen, 4);
-      {
-        uint64_t seed = crc64_upd(~(uint64_t)0, sd + 12, 68);
-        uint64_t r = ~crc64_upd(seed, sd + 80, Xpad);
-        uint32_t lo = (uint32_t)r, hi = (uint32_t)(r >> 32);
-        memcpy(sd + 4, &lo, 4);
-        memcpy(sd + 8, &hi, 4);
-      }
-
-      /* service header "RR" (clone layout, verified interop) */
-      Buf body; buf_init(&body);
-      rs_putv(&body, 0);                                  /* fileFlags */
-      rs_putv(&body, (unsigned long long)subLen);         /* unpSize */
-      rs_putv(&body, 0);                                  /* attr */
-      buf_add1(&body, 0x80); buf_add1(&body, 0x00);        /* compInfo 2-byte vint 0 */
-      rs_putv(&body, 0);                                  /* hostOS */
-      rs_putv(&body, 2);
-      buf_add1(&body, 'R'); buf_add1(&body, 'R');
-      Buf extraS; buf_init(&extraS);
-      rs_putv(&extraS, 2);       /* field size */
-      rs_putv(&extraS, FHEXTRA_SUBDATA);
-      buf_add1(&extraS, 3);      /* value (cloned const) */
-
-      write_block(w, HEAD_SERVICE,
-                  HFL_EXTRA | HFL_DATA | HFL_SKIPIFUNKNOWN,
-                  body.data, body.size,
-                  extraS.data, extraS.size,
-                  sd, subLen);
-
-      buf_free(&body); buf_free(&extraS);
-      free(sd); free(cov);
-
-      /* patch MAIN locator RR offset (rel to MAIN start), 5-byte padded vint.
-         The plaintext MAIN header was retained by write_block(), so the patch
-         works for encrypted headers too: fix the buffer, recompute the CRC and
-         re-encrypt with the same IV. */
-      {
-        unsigned long long rrRel = rrStart - w->mainStart;
-        unsigned char *reg = w->mainHdr.data;
-        size_t region = w->mainHdrPlain;
-        int patched = 0;
-
-        if (reg && region > 6) {
-          for (size_t i = 0; i + 5 < region; i++) {
-            if (reg[i] == 0x02 &&   /* locator flags: RR only */
-                reg[i+1] == 0x80 && reg[i+2] == 0x80 && reg[i+3] == 0x80 &&
-                reg[i+4] == 0x80 && reg[i+5] == 0x00) {  /* placeholder */
-              reg[i+1] = (unsigned char)((rrRel      ) & 0x7f) | 0x80;
-              reg[i+2] = (unsigned char)((rrRel >> 7 ) & 0x7f) | 0x80;
-              reg[i+3] = (unsigned char)((rrRel >> 14) & 0x7f) | 0x80;
-              reg[i+4] = (unsigned char)((rrRel >> 21) & 0x7f) | 0x80;
-              reg[i+5] = (unsigned char)((rrRel >> 28) & 0x7f);
-              /* recompute MAIN CRC: crc(4) + vint size + content */
-              unsigned long long hsize = 0; unsigned shift = 0; size_t vi = 4;
-              for (;;) {
-                unsigned char c = reg[vi++];
-                hsize |= (unsigned long long)(c & 0x7f) << shift;
-                shift += 7;
-                if (!(c & 0x80)) break;
-              }
-              unsigned newCrc = rarsdk_CRC32(0xffffffff, reg + 4,
-                                 (size_t)(vi - 4 + hsize)) ^ 0xffffffff;
-              reg[0] = (unsigned char)newCrc; reg[1] = (unsigned char)(newCrc>>8);
-              reg[2] = (unsigned char)(newCrc>>16); reg[3] = (unsigned char)(newCrc>>24);
-              patched = 1;
-              break;
-            }
-          }
-        }
-
-        if (patched) {
-          size_t writeLen = region;
-          if (w->headerEncrypted && w->mainHdr.size >= region) {
-            writeLen = (region + 15) & ~(size_t)15;
-            RARSDK_AES aes;
-            rs_aes_init(&aes, 0 /*encrypt*/, w->hdrKey, 256, w->mainHdrIV);
-            rs_aes_cbc(&aes, w->mainHdr.data, writeLen);
-            memset(&aes, 0, sizeof aes);
-          }
-          fflush(w->f);
-          _fseeki64(w->f, (long long)w->mainHdrOff, SEEK_SET);
-          fwrite(w->mainHdr.data, 1, writeLen, w->f);
-          fflush(w->f);
-        }
-        /* always restore write position to end of file */
-        fflush(w->f);
-        _fseeki64(w->f, 0, SEEK_END);
-      }
-      w->haveRR = 1;
+      /* Auto layout, same shape WinRAR produces: shards around 1 MiB, parity
+         equal to rrPercent of the covered region (ND data + NR parity shards).
+         ND is only a starting point - write_rr_shards raises it further if a
+         record's subdata would exceed the 1 MiB the tester accepts. */
+      unsigned long long x = rrStart;
+      ND = (unsigned)((x + 0xFFFFFULL) / 0x100000ULL);
+      if (ND < 8) ND = 8;
+      if (ND > 30000) ND = 30000;
+      ND = (ND + 1) & ~1u;
+      NR = (unsigned)((unsigned long long)ND * (w->rrPercent ? w->rrPercent : 3) / 100u);
+      if (NR < 1) NR = 1;
+      if (NR > ND) NR = ND;
     }
+    /* Streaming writer: the archive is re-read chunk by chunk, so only the
+       parity of one batch of records is held in RAM. The coverage ceiling is
+       inside write_rr_shards (CPU bound, not memory bound). */
+    int sr = write_rr_shards(w, rrStart, ND, NR);
+    if (sr != RARSDK_OK) { ret = sr; main_clear_arcflags(w, MHFL_PROTECT); }
+    goto endarc;
   }
-
 endarc:
   /* ENDARC */
   {
